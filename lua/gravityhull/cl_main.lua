@@ -1,4 +1,6 @@
 local GH = GravHull
+-- Auto-refresh can replace the hooks before OnReloaded gets to run.
+if GH.CleanupDrawing then GH.CleanupDrawing() end
 GH.SHIPCONTENTS = {}
 GH.GHOSTHULLS = {}
 
@@ -18,6 +20,11 @@ end
 
 local function restoreAll()
 	for data in pairs(drawing) do GH.RestoreDrawing(data) end
+end
+
+function GH.CleanupDrawing()
+	restoreAll()
+	for _, data in pairs(GH.SHIPCONTENTS) do GH.RemovePropShadow(data) end
 end
 
 function GH.AttachShipObject(ent, hull, root, other)
@@ -42,6 +49,7 @@ function GH.DetachShipObject(ent, hull)
 	if not data then return end
 	objects[ent] = nil
 	GH.RestoreDrawing(data)
+	if data.shadow then GH.RemovePropShadow(data) end
 	if hull then
 		if IsValid(data.G) and data.G.Hull == ent then data.G.Hull = nil end
 		if IsValid(ent) and ent.Ghost == data.G then ent.Ghost = nil end
@@ -77,6 +85,7 @@ local function prepareScene()
 	end
 	for ent, data in pairs(GH.SHIPCONTENTS) do
 		if IsValid(ent) and IsValid(data.S) and IsValid(data.G) then prepareModel(ent, data) end
+		GH.UpdatePropShadow(ent, data)
 	end
 end
 
@@ -86,13 +95,13 @@ hook.Add("RenderScene", "SLShipDraw", function()
 	if not next(GH.SHIPCONTENTS) and not next(GH.GHOSTHULLS) then return end
 	local ok, err = pcall(prepareScene)
 	if not ok then
-		restoreAll()
+		GH.CleanupDrawing()
 		ErrorNoHalt("Gravity Hull draw setup: " .. tostring(err) .. "\n")
 	end
 end)
 hook.Add("PostRender", "SLShipEnd", restoreAll)
-hook.Add("ShutDown", "SLShipEnd", restoreAll)
-hook.Add("OnReloaded", "SLShipEnd", restoreAll)
+hook.Add("ShutDown", "SLShipEnd", GH.CleanupDrawing)
+hook.Add("OnReloaded", "SLShipEnd", GH.CleanupDrawing)
 
 net.Receive("sl_ship_explosion",function(um)
 	local ed = EffectData()

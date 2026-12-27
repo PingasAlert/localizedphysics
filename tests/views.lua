@@ -10,6 +10,7 @@ function V:Set(p) self.x, self.y, self.z = p.x, p.y, p.z end
 function V.__sub(a, b) return Vector(a.x-b.x, a.y-b.y, a.z-b.z) end
 function V.__add(a, b) return Vector(a.x+b.x, a.y+b.y, a.z+b.z) end
 function V:DistToSqr(p) return (self.x-p.x)^2 + (self.y-p.y)^2 + (self.z-p.z)^2 end
+function V.__eq(a,b) return a:DistToSqr(b)==0 end
 local function angle(yaw) return Vector(0, yaw, 0) end
 angle_zero = angle(0)
 local function rotate(p, yaw)
@@ -32,6 +33,7 @@ local function entity(kind, x, yaw)
 		tint={r=95, g=130, b=255, a=217}, mode=1}, E)
 end
 function E:IsPlayer() return self.kind=='player' end
+function E:GetClass() return self.kind end
 function E:IsVehicle() return self.kind=='car' end
 function E:IsWeapon() return self.kind=='weapon' end
 function E:GetOwner() return self.owner end
@@ -99,6 +101,7 @@ local function clean()
 	assert(r==0.5 and g==0.75 and b==1 and alpha==0.8 and depth==0)
 end
 dofile("lua/gravityhull/cl_main.lua")
+dofile("lua/gravityhull/cl_shadows.lua")
 dofile("lua/effects/player_rotate/init.lua")
 
 -- One observer and the base camera each get one turn. Simulate the
@@ -208,3 +211,102 @@ assert(not driver.hidden)
 hooks.ShutDown()
 assert(not ghost.hidden and prop.hidden)
 print('PASS  camera and viewmodel transforms, seats, spectating, weapon switches, draw errors and visibility restoration')
+
+-- A resting barrel's physical and visible poses differ. The effect still
+-- draws its color pass once. Only the shadow belongs at the visible pose.
+EF_NOSHADOW, RENDERMODE_NONE, RENDERGROUP_OPAQUE = 16, 10, 0
+STUDIO_RENDER, STUDIO_SHADOWDEPTHTEXTURE = 1, 0x40000000
+bit = {band=function(a,b) return a & b end}
+function E:IsDormant() return self.dormant end
+function E:IsEffectActive(flag) assert(flag==EF_NOSHADOW) return self.noShadow end
+function E:GetModel() return self.model end
+function E:GetModelScale() return self.scale or 1 end
+function E:GetSkin() return self.skin or 0 end
+function E:GetNumBodyGroups() return 2 end
+function E:GetBodygroup(i) return self[i] or 0 end
+function E:SetModelScale(value, duration) assert(duration==0) self.scale=value end
+function E:SetSkin(value) self.skin=value end
+function E:SetBodygroup(i,value) self[i]=value end
+function E:SetRealPos(pos) self.pos=pos end
+function E:SetAngles(angles) self.ang=angles end
+function E:CreateShadow() assert(not self.created) self.created=true end
+function E:UpdateShadow() assert(self.created) self.updates=self.updates+1 end
+local live, allocated = 0, 0
+function E:Remove()
+	assert(self.valid and self.kind=='shadow')
+	self.valid, live = false, live-1
+end
+function ClientsideModel(path, group)
+	assert(group==RENDERGROUP_OPAQUE and live==0, 'unexpected or duplicate shadow')
+	local model = entity('shadow')
+	model.model, model.updates = path, 0
+	function model:DrawModel(flags) self.draws, self.flags = self.draws+1, flags end
+	live, allocated = live+1, allocated+1
+	return model
+end
+
+local barrel = entity('prop_physics',1005,10)
+barrel.model = 'models/props_c17/oildrum001.mdl'
+barrel.GetAngles = function(self) return self.ang+root.ang end
+gh.GetUnwrappedPos = function(ent)
+	if ent~=barrel then return ent:GetRealPos() end
+	local pos = LocalToWorld(ent.pos-ghost.pos, ent.ang, root.pos, root.ang)
+	return pos
+end
+gh.AttachShipObject(barrel,false,root,ghost)
+local binding = gh.SHIPCONTENTS[barrel]
+local function frame()
+	hooks.RenderScene()
+	hooks.PostRender()
+	return binding.shadow
+end
+hooks.RenderScene()
+local shadow = binding.shadow
+assert(barrel.hidden and shadow.created and shadow.SLIsGhost and not shadow.hidden)
+assert(shadow.model==barrel.model and live==1)
+near(shadow.pos,Vector(15))
+near(shadow.ang,angle(190))
+near(barrel:GetRealPos(), Vector(1005))
+near(barrel:GetRealAngles(), angle(10))
+binding.effect:Render()
+shadow:RenderOverride(STUDIO_RENDER)
+assert(barrel.draws==1 and shadow.draws==0)
+local flags = STUDIO_RENDER + STUDIO_SHADOWDEPTHTEXTURE
+shadow:RenderOverride(flags)
+assert(shadow.draws==1 and shadow.flags==flags)
+hooks.PostRender()
+assert(not barrel.hidden and frame()==shadow and shadow.updates==0)
+root.ang = angle(90)
+assert(frame()==shadow and shadow.updates==1)
+near(shadow.pos,Vector(20,5))
+near(shadow.ang,angle(100))
+barrel.scale, barrel.skin, barrel[1] = 1.5, 2, 3
+assert(frame()==shadow and shadow.updates==2 and allocated==1)
+assert(shadow.scale==1.5 and shadow.skin==2 and shadow[1]==3)
+barrel.model = 'models/props_c17/oildrum001_explosive.mdl'
+local replacement = frame()
+assert(not shadow.valid and replacement.model==barrel.model and replacement.created)
+assert(replacement.scale==1.5 and replacement.skin==2 and replacement[1]==3)
+
+for _,case in ipairs({
+	{barrel,'noShadow',true}, {barrel,'hidden',true}, {barrel,'mode',RENDERMODE_NONE},
+	{barrel.tint,'a',0}, {barrel,'dormant',true}, {binding.effect,'valid',false},
+	{root,'valid',false}, {barrel,'kind','prop_ragdoll'}
+}) do
+	local obj, key, value = table.unpack(case)
+	local old, previous = obj[key], binding.shadow
+	obj[key] = value
+	assert(frame()==nil and live==0 and not previous.valid and obj[key]==value, key)
+	obj[key] = old
+	assert(IsValid(frame()) and live==1)
+end
+for _,event in ipairs({'OnReloaded','ShutDown'}) do
+	hooks.RenderScene()
+	hooks[event]()
+	assert(not barrel.hidden and live==0 and not binding.shadow)
+end
+hooks.RenderScene()
+gh.DetachShipObject(barrel,false)
+assert(live==0 and not binding.shadow and not barrel.hidden and not binding.effect:Think())
+assert(frame()==nil and live==0 and prop.hidden)
+print('PASS  localized prop shadow pose, geometry, draw passes, reuse, visibility and cleanup')
