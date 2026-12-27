@@ -35,6 +35,10 @@ end
 function GH.EndHold(ply, ent)
 	if IsValid(ply) and ply.GHHolding == ent then
 		ply.GHHolding = nil
+		if ply.GHBeamActive then
+			ply:SetNW2Entity("GHBeamTarget", NULL)
+			ply.GHBeamActive = nil
+		end
 		thaw(ply)
 	end
 	if IsValid(ent) and ent.GHHeldBy == ply then

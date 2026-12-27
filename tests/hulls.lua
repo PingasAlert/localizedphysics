@@ -191,6 +191,7 @@ empty()
 -- Load the actual server paths alongside placement and the tool. Simulate
 -- engine removal callbacks, a moving room, an occupied ship and a hinged door.
 SERVER=true
+NULL={}
 function include(name) dofile('lua/gravityhull/'..name) end
 cvars={AddChangeCallback=noop}
 util.AddNetworkString=noop
@@ -281,6 +282,10 @@ local function playerObject()
  pl.SetLocalVelocity=noop
  pl.IsFrozen=function(self) return self.frozen end
  pl.Freeze=function(self,v) self.frozen=v end
+ pl.nw={}
+ function pl:SetNW2Entity(key,value) assert(value==NULL or IsValid(value)); self.nw[key]=value end
+ function pl:SetNW2Vector(key,value) assert(getmetatable(value)==mt); self.nw[key]=value end
+ function pl:SetNW2Int(key,value) assert(type(value)=='number'); self.nw[key]=value end
  pl.gravity=0.7
  return pl
 end
@@ -698,6 +703,46 @@ do
 end
 print('PASS  stock and queued pastes, floor rotation, permissions, rollback, cancel and undo')
 
+-- An in-hull beam needs the physical impact in the held prop's local frame.
+-- A missed trace must not break the real hold or attach to a different prop.
+do
+ local ship,barrel,ply=make(100,0),make(810,123,90),playerObject()
+ gh.RegisterHull(ship)
+ expect(gh.UpdateHull(ship,0))
+ local oldTrace=gh.TraceLine
+ gh.TraceLine=function() error('ordinary prop pickup traced for a hull beam') end
+ hooks.GHBeginHold(ply,barrel)
+ expect(ply.GHHolding==barrel and barrel.GHHeldBy==ply)
+ hooks.GHEndHold(ply,barrel)
+ expect(not next(ply.nw) and not ply.GHHolding)
+
+ ply.InShip,barrel.InShip=ship,ship
+ local start,hit=Vector(710,121,3),other
+ ply.RealShootPos=function() return start end
+ ply.RealAimVector=function() return Vector(1,0,0) end
+ gh.TraceLine=function(q)
+  expect(q.filter==ply and q.start:Distance(start)<0.001)
+  expect(q.endpos.x>810 and near(q.endpos.y,121) and near(q.endpos.z,3))
+  return {Hit=true,Entity=hit,PhysicsBone=0,HitPos=Vector(806,121,3)}
+ end
+ hooks.GHBeginHold(ply,barrel)
+ expect(ply.GHHolding==barrel and not next(ply.nw),'an unrelated hit supplied a beam anchor')
+ hooks.GHEndHold(ply,barrel)
+ hit=barrel
+ hooks.GHBeginHold(ply,barrel)
+ expect(ply.nw.GHBeamTarget==barrel and ply.nw.GHBeamBone==-1)
+ expect(ply.nw.GHBeamOffset:Distance(Vector(-2,4,3))<0.001,'wrong prop-local beam offset')
+ hooks.GHEndHold(ply,other)
+ expect(ply.GHHolding==barrel and ply.nw.GHBeamTarget==barrel,'stale drop cleared the current beam')
+ ply.InShip=nil
+ hooks.GHEndHold(ply,barrel)
+ expect(ply.nw.GHBeamTarget==NULL and not ply.GHHolding,'beam survived a drop after crossing')
+ gh.TraceLine=oldTrace
+ gh.UnHull(ship)
+ empty()
+end
+print('PASS  physical beam anchor, ordinary pickup, missed trace and drop after crossing')
+
 -- A bad bone in a ragdoll does not keep the other bones from syncing.
 do
  local function bone(mass,x)
@@ -766,16 +811,23 @@ do
  owner.RealShootPos=owner.GetRealPos
  owner.RealAimVector=function() return Vector(1,0,0) end
  local oldTrace=gh.TraceLine
- gh.TraceLine=function() return {Entity=proxy,PhysicsBone=2} end
+ copies[3]:SetAngles(90)
+ local function hitBone()
+  return {Hit=true,Entity=proxy,PhysicsBone=2,HitPos=copies[3]:GetPos()+Vector(-4,2,1)}
+ end
+ gh.TraceLine=hitBone
  hooks.GHBeginHold(owner,proxy)
  gh.TraceLine=oldTrace
  expect(owner.GHHolding==proxy and proxy.GHHeldBone==2)
+ expect(owner.nw.GHBeamTarget==proxy and owner.nw.GHBeamBone==2)
+ expect(owner.nw.GHBeamOffset:Distance(Vector(2,4,1))<0.001,'wrong proxy bone-local beam offset')
  copies[3].vel=Vector(12,0,0)
  gh.PhysGhostTick(original,proxy)
  expect(bones[1].writes==0 and bones[3].writes==1 and near(bones[3].vel.x,12))
  expect(bones[1].mass==57 and bones[3].mass==250)
  hooks.GHEndHold(owner,proxy)
  expect(not owner.GHHolding and not proxy.GHHeldBy and not proxy.GHHeldBone)
+ expect(owner.nw.GHBeamTarget==NULL)
  allow=false
  copies[3]:EnableMotion(false)
  hooks.PhysGhostFreeze(owner,proxy,copies[3])
@@ -790,11 +842,13 @@ do
  allow=true
  hooks.PhysGhostUnfreeze(owner,proxy,copies[3])
  expect(bones[3].motion and not bones[1].motion)
- gh.TraceLine=function() return {Entity=proxy,PhysicsBone=2} end
+ gh.TraceLine=hitBone
  hooks.GHBeginHold(owner,proxy)
  gh.TraceLine=oldTrace
+ expect(owner.nw.GHBeamTarget==proxy)
  hooks.GHDiscardPlayer(owner)
  expect(not proxy.GHHeldBy and not proxy.GHHeldBone and not owner.GHHolding)
+ expect(owner.nw.GHBeamTarget==NULL,'disconnect left a beam on the proxy')
  local temporary=make(320,0)
  temporary.phys=bone(13,320)
  local oldFrame=gh.PhysGhost(ship,temporary)
@@ -1206,6 +1260,7 @@ do
  hooks.GHBeginHold(viewer,proxy)
  expect(viewer.GHHolding==proxy and proxy.GHHeldBy==viewer)
  hooks.GHEndHold(viewer,proxy)
+ expect(not next(viewer.nw),'outside proxy pickup replaced a native beam')
  tick=tick+1
  gh.PhysGhostTick(barrel,proxy)
  gh.PhysGhostTick(other,rear)

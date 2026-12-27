@@ -1106,15 +1106,34 @@ hook.Add("OnPhysgunPickup", "GHBeginHold", function(ply, ent)
 	if not IsValid(ply) or not IsValid(ent) then return end
 	if ply.GHHolding then GH.EndHold(ply, ply.GHHolding) end
 	if ent.GHHeldBy then GH.EndHold(ent.GHHeldBy, ent) end
-	local bone = 0
-	if ent:GetPhysicsObjectCount() > 1 then
+	local count = ent:GetPhysicsObjectCount()
+	local bone, trace = 0
+	if count > 1 or IsValid(ply.InShip) then
 		local pos = ply:RealShootPos()
-		local trace = GH.TraceLine({start = pos, endpos = pos + ply:RealAimVector() * 32768, filter = ply})
+		trace = GH.TraceLine({start = pos, endpos = pos + ply:RealAimVector() * 32768, filter = ply})
+	end
+	if count > 1 then
 		if not trace or trace.Entity ~= ent then return end
 		bone = trace.PhysicsBone
 	end
-	if not bone or bone < 0 or bone >= ent:GetPhysicsObjectCount() or not IsValid(ent:GetPhysicsObjectNum(bone)) then return end
+	if not bone or bone < 0 or bone >= count then return end
+	local body = ent:GetPhysicsObjectNum(bone)
+	if not IsValid(body) then return end
 	ent.GHHeldBy, ent.GHHeldBone, ply.GHHolding = ply, bone, ent
+
+	-- Source can cull the entire beam when the hidden room is behind the
+	-- camera. Send one local anchor on a confirmed pickup, never per tick.
+	if not IsValid(ply.InShip) or not trace or trace.Entity ~= ent or not trace.HitPos then return end
+	local offset
+	if count > 1 then
+		offset = WorldToLocal(trace.HitPos, angle_zero, bonePosition(body), body:GetAngles())
+	else
+		offset = ent:RealWorldToLocal(trace.HitPos)
+	end
+	ply:SetNW2Vector("GHBeamOffset", offset)
+	ply:SetNW2Int("GHBeamBone", count > 1 and bone or -1)
+	ply:SetNW2Entity("GHBeamTarget", ent)
+	ply.GHBeamActive = true
 end)
 hook.Add("PhysgunDrop", "GHEndHold", function(ply, ent) GH.EndHold(ply, ent) end)
 hook.Add("CanPlayerUnfreeze", "NoUnfreeze", function(ply, ent, phys)

@@ -14,6 +14,7 @@ The runner converts the GLua operators and comments used here in a temporary dir
 - `tools.lua` checks dispatch, denied actions, rotated anchors, Wire Hydraulic endpoints, failed constraints and preservation of arguments and return values.
 - `views.lua` checks camera and viewmodel poses, weapons, seats, spectating, prop lighting and shadows, material overrides and cleanup after drawing failures.
 - `deck.lua` covers contact shadows on the hull's own panels, edge clipping, lifting, visibility, caching and shadow settings.
+- `physgun.lua` checks beam placement on the visible prop, physics bones and collision copies, local and remote muzzles, halo settings and the return to native drawing.
 - `performance.lua` checks the optional sampling helper with simulated clocks.
 - `traces.lua` exercises repeated line, hull, entity and quick traces across seams, including corners, filters, reused output tables and moving hulls.
 - `repeat_sync.lua` simulates joins during continuous movement, delayed entities, index reuse, disconnect, cleanup callbacks and gravity restoration.
@@ -40,6 +41,8 @@ Use a clean Sandbox session with one copy of the addon. The server and clients m
 14. **Prop shadows** — Enable shadows and place two oil drums on a raised, flat hull panel on `gm_construct`. Walk toward and away from the panel. Check that each drum has a soft contact shadow on the panel and that only the panel casts a shadow onto the ground below. Lift one drum, move it to the edge, rotate the panel, disable and re-enable shadow casting, then undo. Check for lingering or doubled shadows. The contact shadow approximates the prop's footprint and fades with height.
 15. **Prop lighting** — Repeat the oil drum comparison in a dim room. Check the top and sides of the drum before entry, inside the hull, after turning and after exit. They should respond to the light at the visible position even with shadow casting disabled. Apply a tint and a material override, then clear them. Watch for flicker or a second model. Props with a custom `RenderOverride` keep their own drawing code.
 16. **Physgun targeting** — From outside an open platform, aim horizontally at a resting drum with sky behind it. Press primary fire, lift the drum and release. Switch to the other drum and press immediately. Repeat from 110 and 350 units away, looking down toward the panel and standing on the panel. The first press should grab only the closest visible drum. Block the shot with a wall and check that a recent grab cannot bypass it or a denied pickup.
+
+17. **Physgun beam** — Stand on a localized platform and grab a barrel off-center. Lift it and turn the platform while holding it. The beam should stay on the same spot on the visible barrel, even when facing away from the hidden room. Release, then grab another barrel. Check that the old beam and outline disappear. Repeat outside the hull and with `physgun_drawbeams` and `physgun_halo` toggled separately.
 
 ## Infinite Maps
 
