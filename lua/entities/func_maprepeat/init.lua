@@ -7,9 +7,12 @@ function ENT:KeyValue(k,v) -- Get the keyvalues
 end
 
 function ENT:Initialize()
-	local kv = self.KV
-	self.Dir = string.lower(kv.direction)
-	self.In, self.Out = kv["in"] or 0,kv["out"] or 0
+	local kv = self.KV or {}
+	local dir = string.lower(kv.direction or "")
+	self.In, self.Out = tonumber(kv["in"]), tonumber(kv["out"])
+	if not self.In or not self.Out or self.In == self.Out then return end
+	if dir ~= "x" and dir ~= "y" and dir ~= "z" then return end
+	self.Dir = dir
 	self.Space = kv.space
 end
 
@@ -121,22 +124,36 @@ local function MR_Teleport(self,ent)
 	end
 end
 
+-- A trigger runs inside physics. Defer the entire transition (including
+-- changes to cell membership) and coalesce repeated touch notifications.
+local pending = {}
+local function QueueTeleport(self,ent)
+	if pending[ent] then return end
+	pending[ent] = true
+	timer.Simple(0,function()
+		pending[ent] = nil
+		if MapRepeat and IsValid(self) and IsValid(ent) then MR_Teleport(self,ent) end
+	end)
+end
+
 function ENT:StartTouch(ent)
+	if not MapRepeat or not self.Dir or not IsValid(ent) then return end
 	self.NextTouch = CurTime()+0.5 -- Anti-touch spam
 	if ent.SkipStart then
 		ent.SkipStart = nil -- If skipstart is true, then don't teleport.
 		return
 	end
-	MR_Teleport(self,ent) -- Teleport the entity
+	QueueTeleport(self,ent)
 end
 function ENT:Touch(ent)
+	if not MapRepeat or not self.Dir or not IsValid(ent) then return end
 	if (self.NextTouch or 0) > CurTime() then return end  -- If the anti-touch spam is in effect, ignore the input
 	self.NextTouch = CurTime()+0.5  -- Anti-touch spam
 	if ent:GetMoveType() != MOVETYPE_NONE && ent:GetMoveType() != MOVETYPE_PUSH then
 		if !ent.MRLastPos then ent.MRLastPos = ent:GetRealPos(); return end
 		if (self.In > self.Out and ent:GetRealPos()[self.Dir] > ent.MRLastPos[self.Dir])
 		or (self.In < self.Out and ent:GetRealPos()[self.Dir] < ent.MRLastPos[self.Dir]) then
-			MR_Teleport(self,ent) -- Teleport the entity
+			QueueTeleport(self,ent)
 		end
 		ent.MRLastPos = ent:GetRealPos() -- Update LastPos
 	end

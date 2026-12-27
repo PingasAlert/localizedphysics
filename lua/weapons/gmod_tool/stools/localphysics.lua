@@ -37,22 +37,28 @@ end
 --Designate Hull
 function TOOL:LeftClick(tr)
 	local ent = tr.Entity
-	local contraption = self:GetClientNumber("contraption")
 	if CLIENT then return IsValid(ent) and !GravHull.GHOSTHULLS[ent] end
-	if !(IsValid(ent) and ent:GetMoveType() == MOVETYPE_VPHYSICS and !GravHull.HULLS[ent]) then return false end
-	GravHull.RegisterHull(ent,self:GetClientNumber("floordist"),self:GetClientNumber("gravity"))
-	if self:GetClientNumber("gravnormal") > 0 then
-		GravHull.UpdateHull(ent,contraption,tr.HitNormal)
-	else
-		GravHull.UpdateHull(ent,contraption)
+	local owner = self:GetOwner()
+	local data, reason = GravHull.RegisterHull(ent, self:GetClientNumber("floordist"), self:GetClientNumber("gravity"))
+	if not data then
+		owner:ChatPrint(reason)
+		return false
 	end
-	self:GetOwner():ChatPrint("You created a local physics system!")
-	
+	local normal = self:GetClientNumber("gravnormal") > 0 and tr.HitNormal or nil
+	local success, message = GravHull.UpdateHull(ent, self:GetClientNumber("contraption"), normal)
+	if not success then
+		owner:ChatPrint(message)
+		return false
+	end
+	owner:ChatPrint("You created a local physics system!")
+
+	local ghost = data.MainGhost
 	undo.Create("GHD")
-		undo.SetPlayer(self:GetOwner())
-		undo.AddFunction(function(tab,arg2) 
-			GravHull.UnHull(ent) 
-		end)		
+		undo.SetPlayer(owner)
+		undo.AddFunction(function()
+			local current = GravHull.SHIPS[ent]
+			if current and current.MainGhost == ghost then GravHull.UnHull(ent) end
+		end)
 		undo.SetCustomUndoText("Undone Gravity Hull")
 	undo.Finish()
 	
@@ -64,12 +70,12 @@ function TOOL:RightClick(tr)
 	if CLIENT then return IsValid(ent) end
 	if IsValid(ent) and ent:GetMoveType() == MOVETYPE_VPHYSICS then
 		if !GravHull.SHIPS[ent] then
-			ent = ent.MyShip or (ent.Ghost and ent.Ghost.MyShip)
+			ent = ent.MyShip or (IsValid(ent.Ghost) and ent.Ghost.MyShip)
 		end
 	else
 		return false
 	end
-	if !IsValid(ent) then return false end
+	if !IsValid(ent) or not GravHull.SHIPS[ent] then return false end
 	self:GetOwner():ChatPrint("You removed a local physics system!")
 	GravHull.UnHull(ent)
 	return true

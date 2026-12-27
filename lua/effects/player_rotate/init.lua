@@ -1,11 +1,12 @@
 --player_rotate effect, used to transform things with multiple bones (orginally was for players, hence the name)
 function EFFECT:Init(ed)
     self.Ent = ed:GetEntity()
+    self.Binding = GravHull.SHIPCONTENTS[self.Ent]
 end
 function EFFECT:Render()
     local ent = self.Ent
 local data = GravHull.SHIPCONTENTS[ent]
-if !data then return false end
+if !data or data ~= self.Binding or !IsValid(ent) or !IsValid(data.S) or !IsValid(data.G) then return false end
        local lpos,lang = WorldToLocal(EyePos(),RenderAngles(),data.S:GetPos(),data.S:GetAngles())
        cam.Start3D(LocalToWorld(lpos,lang,data.G.RealPos or data.G:GetRealPos(),data.G.RealAng or data.G:GetRealAngles()))
 
@@ -36,7 +37,7 @@ function EFFECT:Think()
     if !IsValid(self.Ent) then return false end
     local ent = self.Ent
     local data = GravHull.SHIPCONTENTS[ent]
-    if !(data && IsValid(data.S) && IsValid(data.G)) then 
+    if !(data && data == self.Binding && IsValid(data.S) && IsValid(data.G)) then
         if ent.OldBonePos then 
             ent.BuildBonePositions = ent.OldBonePos 
             ent.OldBonePos = nil

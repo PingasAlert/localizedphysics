@@ -2,22 +2,7 @@ local GH = GravHull
 include('sh_codetools.lua')
 GH.SHIPCONTENTS = {}
 GH.GHOSTHULLS = {}
-------------------------------------------------------------------------------------------
--- Name: AddHullIds
--- Desc: Called when a hull usermessage is recieved; waits until the entity indices are valid
-------------------------------------------------------------------------------------------
-local function AddHullIds(tab,enti,shipi,ghosti,times)
-	local ent,ship,ghost = Entity(enti),Entity(shipi),Entity(ghosti)
-	if !(IsValid(ent) && IsValid(ship) && IsValid(ghost)) then
-		if (times < 50) then
-			timer.Simple(0.1,function() AddHullIds(tab,enti,shipi,ghosti,times+1) end)
-		end
-		return
-	end
-	tab[ent] = {S = ship, G = ghost}
-	ent.Ghost = ghost
-	ghost.Hull = ent
-end
+
 local draw_with_effect = kv_swap{
 	"player",
 	"npc_grenade_frag",
@@ -27,66 +12,63 @@ local draw_with_effect = kv_swap{
 	"gmod_cameraprop",
 	"gmod_turret",
 }
-------------------------------------------------------------------------------------------
--- Name: AddPropIds
--- Desc: Called when a contents usermessage is recieved; waits until the entity indices are valid
-------------------------------------------------------------------------------------------
-local function AddPropIds(tab,enti,shipi,ghosti,times)
-	local ent,ship,ghost = Entity(enti),Entity(shipi),Entity(ghosti)
-	if !(IsValid(ent) && IsValid(ship) && IsValid(ghost)) then
-		if (times < 50) then
-			timer.Simple(0.1,function() AddPropIds(tab,enti,shipi,ghosti,times+1) end)
-		end
+
+local function restoreWeapon(data)
+	if IsValid(data.weapon) then
+		data.weapon:SetColor(data.weaponColor)
+		data.weapon:SetRenderMode(data.weaponMode)
+	end
+	data.weapon, data.weaponColor, data.weaponMode = nil, nil, nil
+end
+
+-- Restore any in-progress frame before the binding disappears. PostRenderVGUI
+-- can no longer find the entity once it has been removed from these tables.
+local function restoreFrame(ent)
+	if ent.RealPos then ent:SetPos(ent.RealPos) end
+	if ent.RealAng then ent:SetAngles(ent.RealAng) end
+	if ent.RealColor then ent:SetColor(ent.RealColor) end
+	if ent.RealRenderMode then ent:SetRenderMode(ent.RealRenderMode) end
+	ent.RealPos, ent.RealAng, ent.RealColor, ent.RealRenderMode = nil, nil, nil, nil
+end
+
+function GH.AttachShipObject(ent, hull, root, other)
+	local data = {S = root, G = other}
+	if hull then
+		GH.GHOSTHULLS[ent] = data
+		ent.Ghost = other
+		other.Hull = ent
 		return
 	end
-	if (ent == LocalPlayer()) then
-		ent.RollCorrection = true
-	end
-	tab[ent] = {S = ship, G = ghost}
-	if ent == ship then ent.Ghost = ghost end
-	if (draw_with_effect[ent:GetClass()] or ent:IsVehicle() or (ent:GetMoveType() != MOVETYPE_NONE && (ent:GetBoneCount()||0) > 1)) then
+	GH.SHIPCONTENTS[ent] = data
+	if ent == LocalPlayer() then ent.RollCorrection = true end
+	if draw_with_effect[ent:GetClass()] or ent:IsVehicle()
+		or (ent:GetMoveType() ~= MOVETYPE_NONE and (ent:GetBoneCount() or 0) > 1) then
 		local ed = EffectData()
 		ed:SetEntity(ent)
 		ent.OldColor = ent:GetColor()
 		ent:SetColor(Color(0,0,0,0))
 		ent.WasHidden = true
-		util.Effect("player_rotate",ed)
+		util.Effect("player_rotate", ed)
 	end
 end
-------------------------------------------------------------------------------------------
--- Name: sl_ship_object
--- Desc: The hull/contents usermessage, basically gives the client data about ships
-------------------------------------------------------------------------------------------
-net.Receive("sl_ship_object",function(um) --this is how the server tells us which entities are contained"
-	local enti,yes,hull = net.ReadInt(16),net.ReadBool(),net.ReadBool()
-	local tab = GH.SHIPCONTENTS
-	if hull then tab = GH.GHOSTHULLS end
-	if yes and hull then
-		local shipi,ghosti = net.ReadInt(16),net.ReadInt(16)
-		AddHullIds(tab,enti,shipi,ghosti,0)
-	elseif yes then
-		local shipi,ghosti = net.ReadInt(16),net.ReadInt(16)
-		AddPropIds(tab,enti,shipi,ghosti,0)
+
+function GH.DetachShipObject(ent, hull)
+	local objects = hull and GH.GHOSTHULLS or GH.SHIPCONTENTS
+	local data = objects[ent]
+	if not data then return end
+	objects[ent] = nil
+	restoreWeapon(data)
+	if hull and IsValid(data.G) and data.G.Hull == ent then data.G.Hull = nil end
+	if not IsValid(ent) then return end
+	restoreFrame(ent)
+	if hull then
+		if ent.Ghost == data.G then ent.Ghost = nil end
 	else
-		local ent = Entity(enti)
-		if IsValid(ent) then
-			if ent.RealColor or ent.WasHidden then
-				ent:SetColor(ent.RealColor or Color(255,255,255,255))
-				if ent:GetColor().a == 0 then ent:SetColor(Color(255,255,255,255)) end
-				
-				if(ent.GetActiveWeapon and IsValid(ent:GetActiveWeapon())) then -- When a player leaves the hull, reset their weapons to be visible
-					ent:GetActiveWeapon():SetColor(Color(255,255,255,255)) 
-					ent:GetActiveWeapon():SetRenderMode(RENDERMODE_NORMAL)
-				end	
-				
-			end
-			if (ent == LocalPlayer()) then
-				ent.RollCorrection = true
-			end
-			tab[ent] = nil
-		end
+		if ent == LocalPlayer() then ent.RollCorrection = true end
+		if ent.OldColor then ent:SetColor(ent.OldColor) end
+		ent.WasHidden, ent.OldColor = nil, nil
 	end
-end)
+end
 ------------------------------------------------------------------------------------------
 -- Name: sl_ship_explosion
 -- Desc: The explosion usermessage, used
@@ -109,7 +91,7 @@ end)
 ------------------------------------------------------------------------------------------
 net.Receive("sl_antiteleport_cl",function(um) --recieved when the player's position is set by the server, used to avoid SetPos packet loss resulting in teleporting to the sky
 	local ppos = net.ReadVector()
-	if (LocalPlayer():GetRealPos():Distance(ppos) > 3000) then
+	if IsValid(LocalPlayer()) and LocalPlayer():GetRealPos():Distance(ppos) > 3000 then
 		RunConsoleCommand("sl_antiteleport")
 	end
 end)
@@ -237,18 +219,8 @@ end)
 -- Desc: Called after each frame to SetPos the objects back where they should be once rendered.
 ------------------------------------------------------------------------------------------
 local function SLRestoreRealPos(TABLE)
-	for ent,data in pairs(TABLE) do
-		if IsValid(ent) then
-			//if !(GH.SHIPCONTENTS[LocalPlayer()] and GH.SHIPCONTENTS[LocalPlayer()].S == data.S) then
-				if data and IsValid(data.S) and IsValid(data.G) then
-					if ent.RealPos then ent:SetPos(ent.RealPos) end
-					if ent.RealAng then ent:SetAngles(ent.RealAng) end
-					if ent.RealColor then ent:SetColor(ent.RealColor) end
-					if ent.RealRenderMode then ent:SetRenderMode(ent.RealRenderMode) end
-					//if (ent.GetActiveWeapon and IsValid(ent:GetActiveWeapon())) then ent:GetActiveWeapon():SetColor(Color(255,255,255,255)) end
-				end
-			//end
-		end
+	for ent in pairs(TABLE) do
+		if IsValid(ent) then restoreFrame(ent) end
 	end
 end
 hook.Add("PostRenderVGUI","SLShipEnd",function()
@@ -278,9 +250,17 @@ local function SLShipContents(TABLE,UseSG,cover)
 					ent.RealColor = ent:GetColor()
 					ent.RealRenderMode = ent:GetRenderMode()
 					ent:SetRenderMode(RENDERMODE_NONE)
-					if (ent.GetActiveWeapon and IsValid(ent:GetActiveWeapon())) then -- When a player enters a hull, set their weapons to be invisible.
-						ent:GetActiveWeapon():SetColor(Color(0,0,0,0)) 
-						ent:GetActiveWeapon():SetRenderMode(RENDERMODE_NONE)
+					local weapon = ent.GetActiveWeapon and ent:GetActiveWeapon()
+					if weapon ~= data.weapon then
+						restoreWeapon(data)
+						if IsValid(weapon) then
+							data.weapon = weapon
+							data.weaponColor, data.weaponMode = weapon:GetColor(), weapon:GetRenderMode()
+						end
+					end
+					if IsValid(weapon) then
+						weapon:SetColor(Color(0,0,0,0))
+						weapon:SetRenderMode(RENDERMODE_NONE)
 					end
 				elseif ent != LocalPlayer() && (ent:GetMoveType() != MOVETYPE_NONE and ent:GetBoneCount()) == 1 && !ent.WasHidden then
 					local pos,ang = ent:GetRealPos(),ent:GetRealAngles()
@@ -297,10 +277,10 @@ local function SLShipContents(TABLE,UseSG,cover)
 					end
 				end
 			else
-				TABLE[ent] = nil
+				GH.DetachShipObject(ent, TABLE == GH.GHOSTHULLS)
 			end
 		else
-			TABLE[ent] = nil
+			GH.DetachShipObject(ent, TABLE == GH.GHOSTHULLS)
 		end
 	end
 end
@@ -330,6 +310,7 @@ local underwater = false
 local wasinship = false
 hook.Add("Think","SLWaterCheck",function()
     local ply = LocalPlayer()
+    if not IsValid(ply) then return end
     if ply:WaterLevel() == 3 then
         if !underwater then
             local tr = util.TraceLine{start = ply:GetPos(), endpos = ply:GetPos()+Vector(0,0,10000), mask = MASK_NPCSOLID_BRUSHONLY}

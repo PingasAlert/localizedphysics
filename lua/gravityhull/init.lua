@@ -1,4 +1,10 @@
-GravHull = {}
+-- Keep the unwrapped traces across Lua refreshes. Placement and containment
+-- operate in physical coordinates, independently of the optional map module.
+local previous = GravHull
+GravHull = {
+	TraceLine = previous and previous.TraceLine or util.TraceLine,
+	TraceHull = previous and previous.TraceHull or util.TraceHull
+}
 local GH = GravHull
 if SERVER then
 	GH.DebugOverrideCV = CreateConVar("ghd_debugoverrides","1", FCVAR_ARCHIVE)

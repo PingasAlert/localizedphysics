@@ -14,7 +14,7 @@ end
 -- Desc: Save the original function elsewhere.
 ------------------------------------------------------------------------------------------
 if !util.RealTraceLine then
-	util.RealTraceLine = util.TraceLine
+	util.RealTraceLine = GH.TraceLine
 end
 
 ------------------------------------------------------------------------------------------
@@ -46,27 +46,32 @@ end*/
 
 ------------------------------------------------------------------------------------------
 -- Name: util.TraceLine
--- Desc: Currently disabled...
+-- Desc: Translate a physical hit on a hull occupant back to ship space.
 ------------------------------------------------------------------------------------------
 
 util.TraceLine = function(tab)
-	local tr = util.RealTraceLine(tab)
-xpcall(function()
-	if !IsValid(tr.Entity) then return tr end
-	if (CLIENT and IsValid(tr.Entity) and (GH.GHOSTHULLS[tr.Entity] or GH.SHIPCONTENTS[tr.Entity])) or
-	   (SERVER and IsValid(tr.Entity) and (GH.HULLS[tr.Entity] or tr.Entity.InShip)) then
-		if CLIENT and GH.SHIPCONTENTS[tr.Entity] then 
-			local data = GH.SHIPCONTENTS[tr.Entity]
-			local pos,ang = WorldToLocal(tr.HitPos,Angle(0,0,0),data.G.RealPos or data.G:GetRealPos(),data.G.RealAng or data.G:GetRealAngles())
-			pos,ang = LocalToWorld(pos,ang,data.S.RealPos or data.S:GetRealPos(),data.S.RealAng or data.S:GetRealAngles())
-			tr.HitPos = pos
-		elseif CLIENT and GH.GHOSTHULLS[tr.Entity] then
-		elseif SERVER and tr.Entity.InShip then
-			local data = GH.SHIPS[tr.Entity.InShip]
-			tr.HitPos = tr.Entity.InShip:LocalToWorld(data.MainGhost:WorldToLocal(tr.HitPos))
+	local trace = MapRepeat and MapRepeat.TraceLine or GH.TraceLine
+	local tr,cell = trace(tab)
+	if not tr then return end
+	local ship,ghost
+	if IsValid(tr.Entity) then
+		if CLIENT then
+			local data = GH.SHIPCONTENTS and GH.SHIPCONTENTS[tr.Entity]
+			if data then ship,ghost = data.S,data.G end
+		elseif GH.SHIPS and tr.Entity.InShip then
+			ship = tr.Entity.InShip
+			local data = GH.SHIPS[ship]
+			if data then ghost = data.MainGhost end
 		end
 	end
-end,ErrorNoHalt)
+	if IsValid(ship) and IsValid(ghost) then
+		-- The ghost's public GetPos is already virtual. Start in physical
+		-- coordinates and let the ship supply the destination cell once.
+		local pos = WorldToLocal(tr.HitPos,angle_zero,ghost.RealPos or ghost:GetRealPos(),ghost.RealAng or ghost:GetRealAngles())
+		tr.HitPos = LocalToWorld(pos,angle_zero,ship:GetPos(),ship:GetAngles())
+	elseif cell then
+		tr.HitPos = MapRepeat.CellToPos(tr.HitPos,cell)
+	end
 	return tr
 end
 

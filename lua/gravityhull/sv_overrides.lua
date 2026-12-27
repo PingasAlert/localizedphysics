@@ -40,22 +40,6 @@ ENT.SetNotSolid = function(self,bool)
 	end
 end
 ------------------------------------------------------------------------------------------
--- Name: Shipobject
--- Desc: Send an object to be processed by the clientside part of the mod.
-------------------------------------------------------------------------------------------
-function PLY:ShipObject(p,y,h,e,g)
-	umsg.Start("sl_ship_object",self)
-		umsg.Short(p:EntIndex())
-		umsg.Bool(y)
-		umsg.Bool(h)
-		if e then
-			umsg.Short(e:EntIndex())
-			umsg.Short(g:EntIndex())
-		end
-	umsg.End()
-end
-
-------------------------------------------------------------------------------------------
 -- Name: ComputeShadowControl
 -- Desc: Override the ComputeShadowControl function; required for sbep lifts to function.
 ------------------------------------------------------------------------------------------

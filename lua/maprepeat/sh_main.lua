@@ -1,6 +1,57 @@
 MapRepeat.Sync = MapRepeat.Sync or {}
 MapRepeat.RGen = MapRepeat.RGen or {}
 MapRepeat.Cells = MapRepeat.Cells or {}
+
+-- An entity may change cells from a physics callback. Publish collision
+-- membership and refresh its contact rules together, outside the simulation.
+-- The hook below only sees the last completed update on either realm.
+local collisionCells, queuedCells, unresolved = {}, {}, {}
+function MapRepeat.QueueCellCollision(ent, cell, replace)
+	local queue = queuedCells
+	if CLIENT and type(ent) == "number" then
+		if IsValid(Entity(ent)) then ent = Entity(ent) else queue = unresolved end
+	end
+	local cells = queue[ent] or collisionCells[ent]
+	if cells and cells[cell] and (not replace or table.Count(cells) == 1) then return end
+	if replace or not cells then
+		cells = {}
+	elseif not queue[ent] then
+		cells = table.Copy(cells)
+	end
+	cells[cell] = true
+	queue[ent] = cells
+end
+
+if CLIENT then
+	hook.Add("NetworkEntityCreated","MR_CollisionResolve",function(ent)
+		local index = ent:EntIndex()
+		if not unresolved[index] then return end
+		queuedCells[ent] = unresolved[index]
+		unresolved[index] = nil
+	end)
+end
+hook.Add("Think","MR_CollisionRefresh",function()
+	for ent,cells in pairs(queuedCells) do
+		queuedCells[ent] = nil
+		if IsValid(ent) then
+			collisionCells[ent] = cells
+			GravHull.SetCellCollision(ent,true)
+		end
+	end
+end)
+hook.Add("EntityRemoved","MR_CollisionRemove",function(ent)
+	collisionCells[ent],queuedCells[ent] = nil,nil
+end)
+hook.Add("ShouldCollide","SL_MRCollide",function(a,b)
+	local left,right = collisionCells[a],collisionCells[b]
+	if not left or not right then return end
+	if GravHull.HasHullCollision(a) or GravHull.HasHullCollision(b) then return end
+	for cell in pairs(left) do
+		if right[cell] then return end
+	end
+	return false
+end)
+
 function MapRepeat.CellToArray(cell) -- Get values from the cell
 	if !cell then return end
 	local c = {}
@@ -44,6 +95,7 @@ function MapRepeat.GenCell(cell) -- Generate the cell!
 					if send then -- If we can send
 						MapRepeat.AddCell(e,cell) -- Add the cell
 					else -- If not,
+						MapRepeat.QueueCellCollision(e,cell,false)
 						MapRepeat.Cells[cell][e] = true -- Set ent to be in the cell
 						if SERVER and e and e != NULL then -- If e isn't invalid, run serverside:
 							e.Cells = e.Cells or {} -- Script error prevention
@@ -105,16 +157,10 @@ function MapRepeat.PosToCell(_pos,_pos2) -- Get the cell the position is in
 	if z == -0 then z = 0 end
 	return x..' '..y..' '..z, pos,pos2 -- Return cell number as a string and the two positions
 end
-if !util.RealTraceLine then -- If we don't know what RealTraceLine is
-	util.RealTraceLine = util.TraceLine -- RealTraceLine is just a duplicate of TraceLine
-end
-function util.TraceLine(_tr) -- Override for TraceLine
-	if !MapRepeat then -- If MapRepeat isn't active
-		util.TraceLine = util.RealTraceLine -- Reset to normal TraceLine
-		return util.TraceLine(_tr) -- Perform normal TraceLine
-	end
-	local tr,cell = _tr,nil
-	local s = MapRepeat.Sync
+-- The core owns util.TraceLine. Return the physical hit and cell for the
+-- caller to convert exactly once, depending on whether a ship was hit.
+function MapRepeat.TraceLine(tr)
+	local cell
 	cell,tr.start,tr.endpos = MapRepeat.PosToCell(tr.start,tr.endpos) -- Get cell the TraceLine is in
 	for _,e in pairs(ents.GetAll()) do -- Get all entities
 		if !MapRepeat.InCell(e,cell) && (CLIENT or e:GetMoveType() != MOVETYPE_NONE) then -- If the entity isn't in your cell
@@ -122,10 +168,8 @@ function util.TraceLine(_tr) -- Override for TraceLine
 			tr.filter[#tr.filter+1] = e -- Add the entity to the filters list (so it won't hit stuff not in its cell)
 		end
 	end
-	local tro = util.RealTraceLine(tr) -- Make a new trace so we don't stack overflow
-	tro.HitPos = MapRepeat.CellToPos(tro.HitPos,cell)
-	tro.StartPos = tr.start
-	return tro -- Return the TraceLine with the new filters
+	local tro = GravHull.TraceLine(tr)
+	return tro,cell
 end
 
 --

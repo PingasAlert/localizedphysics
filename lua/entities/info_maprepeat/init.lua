@@ -2,8 +2,7 @@ ENT.Base = "base_point"
 ENT.Type = "point"
 
 function ENT:KeyValue(k,v)
-	MapRepeat.SetNumber(string.lower(k), tonumber(v))
-end
-function ENT:Initialize()
-	MapRepeat.InstallHooks()
+	-- Map entities can load before the optional module or without it.
+	self.MapRepeatBounds = self.MapRepeatBounds or {}
+	self.MapRepeatBounds[string.lower(k)] = tonumber(v)
 end

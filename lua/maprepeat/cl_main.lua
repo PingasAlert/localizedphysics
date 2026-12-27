@@ -11,16 +11,6 @@ function MapRepeat.InstallHooks() -- If MapRepeat is active, install the hooks
 		end
 	end
 end
-net.Receive("maprepeat_install",function() -- Receive message from server telling us to install
-	MapRepeat.InstallHooks()
-end)
-net.Receive("maprepeat_uninstall",function() -- Receive message from server telling us to uninstall
-	MapRepeat = nil
-end)
-net.Receive("maprepeat_num",function() -- Receive message from server telling us info_maprepeat values
-	local k = net.ReadString()
-	MapRepeat.Sync[k] = net.ReadFloat()
-end)
 net.Receive("maprepeat_rgen",function() -- Receive message from server telling us what was randomly generated and where
 	local k = net.ReadInt(16)
 	if IsValid(Entity(k)) then k = Entity(k) end
@@ -52,6 +42,7 @@ net.Receive("maprepeat_cell",function() -- Receive message from server telling u
 	MapRepeat.Cells[c] = MapRepeat.Cells[c] or {}
 	MapRepeat.Cells[c][e] = true
 	MapRepeat.CelledEnts[e] = true
+	MapRepeat.QueueCellCollision(e,c,false)
 end)
 net.Receive("maprepeat_setcell",function() -- Receive message from server telling us about our new cell
 	if !MapRepeat then return end
@@ -66,6 +57,7 @@ net.Receive("maprepeat_setcell",function() -- Receive message from server tellin
 	end
 	MapRepeat.Cells[c] = MapRepeat.Cells[c] or {} -- Script error prevention
 	MapRepeat.Cells[c][e] = true -- Set the cell to have the entity
+	MapRepeat.QueueCellCollision(e,c,true)
 	MapRepeat.CelledEnts[e] = c -- Set the entity to be in the cell
 	if e == LocalPlayer() then
 		local ct = MapRepeat.CellToArray(c)
@@ -296,16 +288,6 @@ MapRepeat.AddHook("PostDrawOpaqueRenderables","SL_MRDraw",function() -- Render t
 		for i=1,back do MapRepeat.DrawCell(-i,1,-1) end
 		for i=1,down do MapRepeat.DrawCell(-1,1,-i) end
 	end
-end)
-MapRepeat.AddHook("ShouldCollide","SL_MRCollideCL",function(e1,e2) -- Should we collide with this ent?
-	if GravHull.SHIPCONTENTS[LocalPlayer()] then return end -- If we're in a Grav Hull, then no
-    if e1 == LocalPlayer() then
-		if !(MapRepeat.Cells[e1.CellStr or "0 0 0"]) then return true end
-        if !(MapRepeat.Cells[e1.CellStr or "0 0 0"][e2] or MapRepeat.Cells[e1.CellStr or "0 0 0"][e2:EntIndex()]) then return false end
-    elseif e2 == LocalPlayer() then
-		if !(MapRepeat.Cells[e2.CellStr or "0 0 0"]) then return true end
-        if !(MapRepeat.Cells[e2.CellStr or "0 0 0"][e1] or MapRepeat.Cells[e2.CellStr or "0 0 0"][e1:EntIndex()]) then return false end
-    end
 end)
 MapRepeat.AddHook("PhysgunPickup","SL_MRPickup",function(pl,e)
 	if !(MapRepeat.Cells[pl.CellStr or "0 0 0"][e] or MapRepeat.Cells[pl.CellStr or "0 0 0"][e:EntIndex()]) then return false end -- If the entity is not in our cell, don't let us pick it up

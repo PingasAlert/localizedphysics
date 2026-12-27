@@ -1,17 +1,7 @@
-util.AddNetworkString("maprepeat_num")
 util.AddNetworkString("maprepeat_space")
 util.AddNetworkString("maprepeat_rgen")
 util.AddNetworkString("maprepeat_setcell")	
 util.AddNetworkString("maprepeat_cell")
-util.AddNetworkString("maprepeat_install")
-util.AddNetworkString("maprepeat_uninstall")
-local function maprepeat_num(k,v,p) -- Sends info_maprepeat net message
-	if !IsValid(p) then return end
-	net.Start("maprepeat_num",p)
-		net.WriteString(k) -- Send keyvalue's name
-		net.WriteFloat(v) -- Send the keyvalue's value
-	net.Send(p) -- Send it to the client
-end
 local function maprepeat_rgen(e,t,p) -- Sends random generation net message
 	if !e or e == NULL or !IsEntity(e) or !IsValid(p) then return end
 	net.Start("maprepeat_rgen")
@@ -58,12 +48,6 @@ function MapRepeat.InstallHooks() -- Tells all clients to install hooks
 		end
 	end
 	MapRepeat.Installed = true
-	net.Start("maprepeat_install"); net.Broadcast()
-end
-function MapRepeat.SetNumber(k,v) -- Gets info_maprepeat data and tells the net message to send
-	if !v then return end
-	MapRepeat.Sync[k] = v
-	maprepeat_num(k,v)
 end
 function MapRepeat.SetRGen(ent,tbl) -- Sets up the table for RGen and tells the net message to send
 	MapRepeat.RGen[ent] = tbl
@@ -75,6 +59,7 @@ function MapRepeat.AddCell(ent,cell) -- Add a cell serverside
 	MapRepeat.Cells[cell][ent] = true -- The ent is in this cell
 	ent.Cells = ent.Cells or {} -- Script error prevention
 	ent.Cells[#ent.Cells+1] = cell -- Next index
+	MapRepeat.QueueCellCollision(ent,cell,false)
 	maprepeat_cell(ent,cell) -- Tell the net message to send to update the clients.
 end
 function MapRepeat.SetCell(ent,cell) -- Sets the cell for an entity
@@ -86,6 +71,7 @@ function MapRepeat.SetCell(ent,cell) -- Sets the cell for an entity
 	MapRepeat.Cells[cell] = MapRepeat.Cells[cell] or {} -- Script error prevention
 	MapRepeat.Cells[cell][ent] = true -- Set the entity in the new cell
 	ent.Cells = {cell} -- Set the entity's cell data
+	MapRepeat.QueueCellCollision(ent,cell,true)
 	maprepeat_cell(ent,cell,true) -- Tell the net message to send to update the clients.
 
 	-- Space stuff!
@@ -109,23 +95,17 @@ function MapRepeat.SetCell(ent,cell) -- Sets the cell for an entity
 	--
 end
 function MapRepeat.PlayerData(ply) -- Sets up data for a new player
-	net.Start("maprepeat_install",ply); net.Send(ply) -- Tell the player to install the hooks
-	maprepeat_space(SPACE,ply) -- Tell the player about where space is
-	for k,v in pairs(MapRepeat.Sync or {}) do maprepeat_num(k,v,ply) end -- Send info_maprepeat data to the client
+	maprepeat_space(SPACE,ply)
 	for k,v in pairs(MapRepeat.RGen or {}) do maprepeat_rgen(k,v,ply) end -- Send RGen data to the client
 	for c,t in pairs(MapRepeat.Cells or {}) do 
 		for k,v in pairs(t) do
-			maprepeat_cell(k,c,false,ply) -- Send the cell data to the client
+			if IsEntity(k) and IsValid(k) then
+				maprepeat_cell(k,c,k.Cells and #k.Cells == 1,ply)
+			end
 		end
 	end
-	MapRepeat.SetCell(ply,"0 0 0") -- Set their cell to 0 0 0
+	if not ply.Cells then MapRepeat.SetCell(ply,"0 0 0") end
 end
-hook.Add("PlayerInitialSpawn","SL_MRData",function(ply) -- When someone connects
-	if MapRepeat then
-		timer.Simple(1, function() MapRepeat.PlayerData(ply) end) -- Tell PlayerData to set up their data
-		timer.Simple(1, function() ply:Spawn() end) -- Then spawn them
-	end
-end)
 function MapRepeat.ClaimWep(ent) -- Special stuff for weapons
 	local ply
 	if ent:IsWeapon() and !ent.Cells then -- The rest of this might need to be updated later.
@@ -183,10 +163,6 @@ end
 concommand.Add("sl_mr_gencell",function(p,c,a)
 	MapRepeat.GenCell(a[1]) -- Don't worry about this.
 end)
-MapRepeat.AddHook("ShouldCollide","SL_MRCollide",function(e1,e2) -- Should these two entities collide?
-	if e1.InShip or e2.InShip then return end -- If either of them are in a Grav Hull, don't do anything
-	if !MapRepeat.SameCell(e1,e2) then return false end -- If they're not in the same cell, don't let them collide.
-end)
 MapRepeat.AddHook("PhysgunPickup","SL_MRPickup",function(e1,e2) -- Can you pick this up with the physgun?
 	if !MapRepeat.SameCell(e1,e2) then return false end -- If they're not in the same cell, don't let players pick them up.
 end)
@@ -194,18 +170,6 @@ MapRepeat.AddHook("PhysgunDrop","SL_MRPickup",function(e1,e2)
 	if !MapRepeat.SameCell(e1,e2) then return false end -- If they're not in the same cell, don't let players pick them up
 end)
 local ENT = FindMetaTable("Entity")
-if !ENT.ReallyValid then ENT.ReallyValid = ENT.IsValid end -- Stack overflow prevention!
-function ENT:IsValid() -- Override for IsValid()
-	if !self then return false end -- If the entity isn't valid, then it isn't valid.
-	if self.m_isWorld then return false end -- If it's part of the world, then it's not valid
-	if (self.m_tblToolsAllowed||{})[1] == "world" then -- If it has the keyvalue of world (func_brush)
-		self.m_tblToolsAllowed = nil -- Don't allow tools usage
-		if self:GetPhysicsObject():IsValid() then self:GetPhysicsObject():EnableMotion(false) end -- Disable motion
-		self.m_isWorld = true -- Set it as part of the world
-		return false -- Make it not valid
-	end
-	return self:ReallyValid() -- Return the output without causing stack overflow
-end
 if !ENT.RealEyePos then ENT.RealEyePos = ENT.EyePos end -- Stack overflow prevention!
 function ENT:EyePos() -- Override for EyePos()
 	if self.Cells and #self.Cells == 1 then
@@ -214,55 +178,12 @@ function ENT:EyePos() -- Override for EyePos()
 		return self:RealEyePos() -- Return the output without causing stack overflow
 	end
 end
-hook.Add("InitPostEntity","MR_IPE",function() -- After entities are created
-	if !MapRepeat.Installed then -- If MapRepeat's uninstalled
-		MapRepeat = nil -- Disable MapRepeat
-		net.Start("maprepeat_uninstall"); net.Broadcast(); -- Tell the clients to uninstall
-		hook.Add("PlayerInitialSpawn","SL_NoMR",function(ply) -- If anyone joins
-			net.Start("maprepeat_uninstall"); net.Send(ply); -- Tell them to uninstall as well
-		end)
-	else
-		MapRepeat.GenCell("0 0 0") -- Otherwise, generate the starting cells.
-		--sides
-		MapRepeat.GenCell("-1 0 0") 
-		MapRepeat.GenCell("1 0 0") 
-		MapRepeat.GenCell("0 -1 0") 
-		MapRepeat.GenCell("0 1 0") 
-		MapRepeat.GenCell("0 0 1") 
-		MapRepeat.GenCell("0 0 -1") 
-		--2D corners (XY)
-		MapRepeat.GenCell("-1 -1 0") 
-		MapRepeat.GenCell("1 -1 0") 
-		MapRepeat.GenCell("-1 1 0") 
-		MapRepeat.GenCell("1 1 0") 
-		--2D corners (XZ)
-		MapRepeat.GenCell("-1 0 -1") 
-		MapRepeat.GenCell("1 0 -1") 
-		MapRepeat.GenCell("-1 0 1") 
-		MapRepeat.GenCell("1 0 1") 
-		--2D corners (YZ)
-		MapRepeat.GenCell("0 -1 -1") 
-		MapRepeat.GenCell("0 1 -1") 
-		MapRepeat.GenCell("0 -1 1") 
-		MapRepeat.GenCell("0 1 1") 
-		--3D corners (+Z)
-		MapRepeat.GenCell("-1 -1 1") 
-		MapRepeat.GenCell("1 -1 1") 
-		MapRepeat.GenCell("-1 1 1") 
-		MapRepeat.GenCell("1 1 1") 
-		--3D corners (-Z)
-		MapRepeat.GenCell("-1 -1 -1") 
-		MapRepeat.GenCell("1 -1 -1") 
-		MapRepeat.GenCell("-1 1 -1") 
-		MapRepeat.GenCell("1 1 -1") 
-	end
-end)
 MapRepeat.AddHook("PlayerSpawn","DR_MPDeath",function(ply) -- Death hook
 	if (IsValid(ply)) then
 		MapRepeat.SetCell(ply,"0 0 0")
 	end
 end)
-hook.Add("EntityKeyValue","MR_KVH",function(ent,k,v) -- Gets values inputted into entities
+function MapRepeat.ApplyKeyValue(ent,k,v) -- Gets values inputted into entities
 	local rep,split = {},{} -- Create a blank table
 	local reference = {0,0,0}
 	local c1,c2,c3 = 0,0,0
@@ -300,7 +221,8 @@ hook.Add("EntityKeyValue","MR_KVH",function(ent,k,v) -- Gets values inputted int
 	if #rep > 0 then -- If there are ? or % entities
 		MapRepeat.SetRGen(ent,rep) -- Run RGen on them
 	end
-end)
+end
+hook.Add("EntityKeyValue","MR_KVH",MapRepeat.ApplyKeyValue)
 local PHYS = FindMetaTable("PhysObj")
 if !PHYS.RealWorldToLocal then -- Stack overflow prevention!
 	PHYS.RealWorldToLocal = PHYS.WorldToLocal

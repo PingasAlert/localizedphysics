@@ -1,6 +1,7 @@
 include("gravityhull/init.lua")
 
-local AllowMapRepeat = true
+-- Experimental Infinite Maps is opt-in. Gravity Hull works without it.
+local AllowMapRepeat = false
 if AllowMapRepeat then include("maprepeat/init.lua") end
 
 if SERVER then
