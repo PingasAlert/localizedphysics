@@ -158,12 +158,8 @@ end
 
 local function cellOf(ent)
 	if not MapRepeat or (MapRepeat.PosWrap or 0) > 0 then return end
-	if SERVER then
-		if ent.Cells and #ent.Cells == 1 then return ent.Cells[1] end
-	else
-		local cell = MapRepeat.CelledEnts[ent]
-		if type(cell) == "string" then return cell end
-	end
+	local cell = MapRepeat.CelledEnts[ent]
+	if type(cell) == "string" then return cell end
 end
 
 local function visiblePos(ent, unwrapped)
@@ -195,10 +191,11 @@ function ENT:SetPos(pos, ...)
 	if ship and not self:IsWeapon() and not self.MyShip then
 		local offset = WorldToLocal(pos, angle_zero, ship:GetPos(), ship:GetAngles())
 		pos = ghost:RealLocalToWorld(offset)
-	elseif MapRepeat and (MapRepeat.PosWrap or 0) <= 0 then
+	elseif MapRepeat and (MapRepeat.PosWrap or 0) <= 0 and not self.MyShip and not self.SLIsGhost then
 		local cell
 		cell, pos = MapRepeat.PosToCell(Vector(pos.x, pos.y, pos.z))
-		if SERVER and not (self.Cells and self.Cells[1] == cell) then MapRepeat.SetCell(self, cell) end
+		if not cell then return end
+		if SERVER and MapRepeat.CelledEnts[self] ~= cell then MapRepeat.SetCell(self, cell) end
 	end
 	-- Preserve the engine's touch_triggers argument, including explicit false.
 	return self:SetRealPos(pos, ...)
@@ -266,7 +263,11 @@ function ents.FindInSphere(center, radius)
 	if not active and not MapRepeat then return ents.RealFindInSphere(center, radius) end
 
 	local cell, origin = nil, center
-	if MapRepeat then cell, origin = MapRepeat.PosToCell(Vector(center.x, center.y, center.z)) end
+	if MapRepeat then
+		cell, origin = MapRepeat.PosToCell(center)
+		if not cell then return {} end
+		MapRepeat.GenCell(cell)
+	end
 	local out = {}
 	for _, ent in ipairs(ents.RealFindInSphere(origin, radius)) do
 		if not ent.SLIsGhost and not GH.HasHullCollision(ent) and (not cell or MapRepeat.InCell(ent, cell)) then

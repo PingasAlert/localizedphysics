@@ -2,13 +2,14 @@ local mode=arg[2]
 SERVER=arg[1]=="server"
 CLIENT=not SERVER
 local function nop() end
+ErrorNoHalt=error
 unpack=table.unpack
 local function count(t) local n=0 for k in pairs(t) do n=n+1 end return n end
 local function copy(t) local c={} for k,v in pairs(t) do c[k]=v end return c end
 table.Copy=copy
 table.Count=count
 function string.Explode(sep,s) local t={} for item in s:gmatch("%S+") do t[#t+1]=item end return t end
-function Vector(x) return {x=x,y=0,z=0} end
+function Vector(x,y,z) return {x=x or 0,y=y or 0,z=z or 0} end
 function Entity(i) return _G.byID[i] end
 local hooks,nets,msgs,delay={},{},{},{}
 local chosen, current, index,info
@@ -28,6 +29,7 @@ end
 local function hull(tr) return raw(tr) end
 file={Find=function() return {'sh_collision.lua','sh_entityoverrides.lua','sh_playeroverrides.lua'} end}
 local entity={IsWorld=function() return false end,IsMarkedForDeletion=function() return false end,
+ SetPos=nop, IsPlayer=function(self) return self.id==3 end, GetCreationID=function(self) return self.id*10 end,
  GetClass=function(self) return "object"..self.id end,GetMoveType=function() return 6 end,
  GetCustomCollisionCheck=function(self) return self.enabled end,SetCustomCollisionCheck=function(self,want) self.enabled=want end,
  CollisionRulesChanged=function(self) self.changed=(self.changed or 0)+1 end,EntIndex=function(self) return self.id end}
@@ -57,6 +59,7 @@ local core=util.TraceLine
 local h=ent(1)
 local g=ent(2)
 local p=ent(3)
+function LocalPlayer() return p end
 local other=ent(4)
 local function trace(x) return util.TraceLine{start=Vector(x-1),endpos=Vector(x)}.HitPos.x end
 h.GetPos=function() return Vector(100) end
@@ -77,13 +80,14 @@ if mode~="plain" then
 end
 ENT={}
 dofile("entities/func_maprepeat/init.lua")
-local br=setmetatable({}, {__index=ENT})
+local br=setmetatable({SetTrigger=function(_, state) assert(state) end}, {__index=ENT})
 br:KeyValue("direction","x");br:KeyValue("in","13824");br:KeyValue("out","-13824")
 br:Initialize();br:StartTouch(p);br:Touch(p)
 assert(#delay==0 and not MapRepeat and util.TraceHull==hull)
 if mode~='disabled' then
  if SERVER then
   hooks.MR_CollectKeys(h,'cell1','0 0 0')
+  hooks.MR_CollectKeys(h,'cell2','1 0 0')
   hooks.MR_DetectMap()
   assert(not hooks.MR_CollectKeys)
   nets.maprepeat_ready(0,p)
@@ -91,7 +95,15 @@ if mode~='disabled' then
  else
   hooks.MR_Ready()
   assert(current=='maprepeat_ready')
-  if mode~='plain' then nets.maprepeat_install() end
+  if mode~='plain' then
+   local fields={0,1,3,30}
+   local bits={true,false,true}
+   net.ReadUInt=function() return table.remove(fields,1) end
+   net.ReadBool=function() return table.remove(bits,1) end
+   net.ReadInt=function() return 0 end
+   net.ReadString=function() return "0 0 0" end
+   nets.maprepeat_sync()
+  end
  end
 end
 if mode~='active' then
@@ -104,9 +116,8 @@ else
  ents.GetAll=function() error("trace enumerated the whole map") end
  assert(trace(27750)==27750)
  local cell="1 0 0"
- MapRepeat.Cells[cell]=MapRepeat.Cells[cell] or {}
- MapRepeat.Cells[cell][h],MapRepeat.Cells[cell][g]=true,true
- h.Cells,g.Cells={cell},{cell}
+ if CLIENT then MapRepeat.SetRules(h,{{"0","0","0"},{"1","0","0"}}) end
+ MapRepeat.SetCell(g,cell)
  local query={start=Vector(27650),endpos=Vector(27700),mask=41,collisiongroup=4,output={}}
  for _,run in ipairs({util.TraceLine,util.TraceHull,util.TraceEntity}) do
   query.filter,query.whitelist=nil,nil
@@ -128,27 +139,36 @@ else
   assert(not lastTrace.filter(h) and lastTrace.filter(g))
   assert(query.start.x==27650 and query.endpos.x==27700)
  end
- h.Cells={"0 0 0"}
  if SERVER then
   assert(MapRepeat.InCell(h,"0 0 0"))
   br:StartTouch(p);br:StartTouch(p);assert(#delay==1)
  end
- MapRepeat.QueueCellCollision(p,'1 0 0',true)
- MapRepeat.QueueCellCollision(other,'0 0 0',true)
+ local previous=p.changed or 0
+ MapRepeat.SetCell(p,'1 0 0')
+ MapRepeat.SetCell(other,'0 0 0')
  local should=hooks.SL_MRCollide
  assert(should(p,other)==nil)
  hooks.MR_CollisionRefresh()
  assert(should(p,other)==false and should(other,p)==false)
- assert(p.enabled and p.changed==1)
- MapRepeat.QueueCellCollision(other,'1 0 0',true)
+ assert(p.enabled and p.changed==previous+1)
+ MapRepeat.SetCell(other,'1 0 0')
  assert(should(p,other)==false)
  hooks.MR_CollisionRefresh()
  assert(should(p,other)==nil and other.changed==2)
- MapRepeat.QueueCellCollision(other,'0 0 0',true)
+ MapRepeat.SetCell(other,'0 0 0')
  hooks.MR_CollisionRefresh()
  GravHull.SetHullCollision(p,h,false)
  assert(should(p,other)==nil)
 end
 chosen=p; assert(trace(55)==105)
 chosen=nil; assert(trace(55)==55)
+if MapRepeat then
+ MapRepeat.Shutdown()
+ assert(not MapRepeat and util.TraceHull==hull and util.TraceEntity==raw)
+ assert(not hooks.SL_MRCollide and not hooks.MR_CollisionRefresh and not hooks.SL_MRScene)
+ assert(p.enabled and not other.enabled)
+ GravHull.SetHullCollision(p,nil)
+ assert(not p.enabled and not p.Cells and not p.CellStr)
+ assert(util.TraceLine==core and trace(27750)==27750)
+end
 print("Map gate + core trace + collision checks OK",arg[1],mode)

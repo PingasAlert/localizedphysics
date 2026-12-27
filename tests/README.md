@@ -13,6 +13,10 @@ The runner converts the GLua operators and comments used here in a temporary dir
 - `tools.lua` checks dispatch, denied actions, rotated anchors, failed constraints and preservation of arguments and return values.
 - `views.lua` checks camera and viewmodel poses, weapons, seats, spectating and cleanup after drawing failures.
 - `performance.lua` checks the optional sampling helper with simulated clocks.
+- `traces.lua` exercises repeated line, hull, entity and quick traces across seams, including corners, filters, reused output tables and moving hulls.
+- `repeat_sync.lua` simulates joins during continuous movement, delayed entities, index reuse, disconnect, cleanup callbacks and gravity restoration.
+- `crossings.lua` reads the six boundary brushes from the bundled map and simulates two vehicles crossing together with occupants, cargo, wheels and weapons.
+- `cells.lua` reads the bundled map's rules and checks signed coordinates, delayed generation, cache limits, 26 distinct neighbors and rendering cleanup.
 
 ## In-game checks pending
 
@@ -31,6 +35,17 @@ Use a clean Sandbox session with one copy of the addon. The server and clients m
 11. **Camera** — At 90° and 180° roll, aim down sights, enter a vehicle, spectate and switch to an external camera. Verify that the FOV and viewmodel offsets survive and a second camera hook runs once per view.
 12. **Drawing** — Have a second player watch a tinted prop, NPC, driver and player switching weapons. Undo underwater. Check the dropped weapons, tint, fog and water in the following frames.
 13. **Performance** — Compare the four cases below. Repeat creation and undo 20 times, then check that copy counts return to zero.
+
+## Infinite Maps
+
+These in-game checks are pending. In a separate test copy, set `AllowMapRepeat` to `true` in [the loader](../lua/autorun/gravityhull_init.lua). Restart with matching code on the server and both clients. Load the bundled `gm_flatinfinite` map and check both consoles throughout. Restore the default after testing.
+
+14. **Traces** — Reuse the same line, hull, entity and quick trace inputs on both sides of a boundary at ±13,824. Check the original vectors, mask, collision group, hit position, fraction and output table. Try no filter, one entity, entity and class lists, a callback and a whitelist. Aim inside and outside a moving hull in a nonzero cell. Repeat with StormFox 2 enabled.
+15. **Joining and cleanup** — Move props across cells while a second client joins slowly. Disconnect during loading and reconnect. Check for a single spawn, finite positions and correct membership when entities become visible. Clean up with a callback and confirm it runs once. Switch to `gm_construct` and check that ordinary traces and physics work.
+16. **Vehicles** — Move a stock jeep, a parented seat, a passenger and constrained cargo across each of the six faces and back. Repeat with two vehicles close together and with an occupied hull. Check speed, heading, wheel alignment, weapons and each occupant's cell. Each group should move once per crossing.
+17. **Cells** — Compare both clients' roads at ±20 along each horizontal axis. Inspect negative cells and count 26 unique neighbors per drawing pass. Start with custom player gravity and a prop with gravity disabled. Travel from `10 10 9` to `10 10 10` and back, then verify both original settings.
+
+The server sends up to 32 rows per client per tick. Longer rule lists use fragments of up to 16 rules. A trace examines at most 256 candidate cells to bound work on very long sweeps or unusually small maps. If it reaches that limit, its result covers only the tested portion.
 
 ## Performance sampling
 

@@ -5,6 +5,24 @@ util.AddNetworkString("sl_antiteleport_cl")
 --
 
 local GH = GravHull -- Custom GravHull hooks
+
+-- Contact tests, hidden-room transforms and the PVS use physical space.
+-- A visible world position may be many repeat cells outside the BSP.
+local function physical(ent)
+	if MapRepeat then return GH.GetUnwrappedPos(ent) end
+	return ent:GetPos()
+end
+
+local function bonePosition(bone)
+	if MapRepeat then return bone:RealGetPos() end
+	return bone:GetPos()
+end
+
+local function moveBone(bone, pos)
+	if MapRepeat then return bone:RealSetPos(pos, true) end
+	return bone:SetPos(pos)
+end
+
 include('sh_codetools.lua')
 GH.HULLS = {} --contains all hull props, used to stop multiple designations
 GH.GHOSTS = {} --contains all hull ghosts, used for garbage collection.
@@ -140,6 +158,10 @@ function GH.ShipEat(e,p,nm)
 	if never_eat[p:GetClass()] then return end
 	local g = GH.SHIPS[e].MainGhost
 	local oldpos,oldang = p:GetRealPos(),p:GetRealAngles()
+	if MapRepeat then
+		local cell = MapRepeat.CelledEnts[e]
+		if type(cell) == "string" then MapRepeat.SetCell(p, cell) end
+	end
 	p.GHEntryPos, p.GHEntryAngles = oldpos, p:IsPlayer() and p:EyeAngles() or oldang
 	if p:IsPlayer() then
 		GH.CancelPlayerMove(p)
@@ -192,7 +214,7 @@ function GH.ShipEat(e,p,nm)
 						pv[i] = g:RealLocalToWorld(e:RealWorldToLocal((po:GetVelocity()-e:GetRealVelocity())+e:GetRealPos()))-g:GetRealPos()
 					end
 					if (p:GetPhysicsObjectCount() > 1) then
-						pp[i] = g:RealLocalToWorld(e:RealWorldToLocal(po:GetPos()))
+						pp[i] = g:RealLocalToWorld(e:RealWorldToLocal(bonePosition(po)))
 						pa[i] = g:RealLocalToWorldAngles(e:RealWorldToLocalAngles(po:GetAngles()))
 					end
 				end
@@ -203,7 +225,7 @@ function GH.ShipEat(e,p,nm)
 				for i=1,p:GetPhysicsObjectCount() do
 					local po = p:GetPhysicsObjectNum(i-1)
 					if IsValid(po) and pp[i] then
-						po:SetPos(pp[i])
+						moveBone(po, pp[i])
 						po:SetAngles(pa[i])
 					end
 				end
@@ -247,7 +269,7 @@ function GH.ShipSpit(e,p,nm,nog,nt,noTransfer)
 		-- driver separately would apply the same ship transform twice.
 		if nm ~= true and not p:InVehicle() then
 			local ppos,pang = WorldToLocal(p:GetRealPos()+p:OBBCenter(), p:EyeAngles(), g:GetRealPos(), g:GetRealAngles())
-			ppos,pang = LocalToWorld(ppos,pang,e:GetPos(),e:GetAngles())
+			ppos,pang = LocalToWorld(ppos,pang,physical(e),e:GetAngles())
 			ppos = GH.TraceLine{start = ppos, endpos = ppos+Vector(0,0,p:OBBMaxs().z)}.HitPos-Vector(0,0,p:OBBMaxs().z)
 			ppos = GH.TraceLine{start = ppos, endpos = ppos-p:OBBCenter()}.HitPos
 			p:SetRealPos(ppos)
@@ -269,20 +291,20 @@ function GH.ShipSpit(e,p,nm,nog,nt,noTransfer)
 			if IsValid(po) then
 				pv[i] = e:RealLocalToWorld(g:RealWorldToLocal(po:GetVelocity()+g:GetRealPos()))-e:GetRealPos()
 				if (p:GetPhysicsObjectCount() > 1) then
-					pp[i], pa[i] = WorldToLocal(po:GetPos(),po:GetAngles(),g:GetRealPos(),g:GetRealAngles())
-					pp[i], pa[i] = LocalToWorld(pp[i], pa[i], e:GetPos(), e:GetAngles())
+					pp[i], pa[i] = WorldToLocal(bonePosition(po),po:GetAngles(),g:GetRealPos(),g:GetRealAngles())
+					pp[i], pa[i] = LocalToWorld(pp[i], pa[i], physical(e), e:GetAngles())
 				end
 			end
 		end
 		local ppos,pang = WorldToLocal(p:GetRealPos(),p:GetRealAngles(),g:GetRealPos(),g:GetRealAngles())
-		ppos,pang = LocalToWorld(ppos,pang,e:GetPos(),e:GetAngles())
+		ppos,pang = LocalToWorld(ppos,pang,physical(e),e:GetAngles())
 		p:SetRealPos(ppos)
 		p:SetAngles(pang)
 		if p:GetPhysicsObjectCount() > 1 then
 			for i=1,p:GetPhysicsObjectCount() do
 				local po = p:GetPhysicsObjectNum(i-1)
 				if IsValid(po) and pp[i] then
-					po:SetPos(pp[i])
+					moveBone(po, pp[i])
 					po:SetAngles(pa[i])
 				end
 			end
@@ -373,7 +395,7 @@ local function setupProxy(root, prop, proxy, source, destination, creating)
 		local po, gp = prop:GetPhysicsObjectNum(i), proxy:GetPhysicsObjectNum(i)
 		if IsValid(po) and IsValid(gp) then
 			if prop:GetPhysicsObjectCount() > 1 then
-				gp:SetPos(destination:RealLocalToWorld(source:RealWorldToLocal(po:GetPos())))
+				moveBone(gp, destination:RealLocalToWorld(source:RealWorldToLocal(bonePosition(po))))
 				gp:SetAngles(destination:RealLocalToWorldAngles(source:RealWorldToLocalAngles(po:GetAngles())))
 			end
 			gp:SetMass(po:GetMass())
@@ -531,8 +553,13 @@ function GH.GetExteriorEyeTrace(p)
 	local ghost = GH.SHIPS[ship].MainGhost
 	--do the actual trace now
 	if !(IsValid(ghost) && IsValid(ship)) then return {} end
-	local strt = ship:RealLocalToWorld(ghost:RealWorldToLocal(p:EyePos()))
-	local endp = ship:RealLocalToWorld(ghost:RealWorldToLocal(p:EyePos()+p:RealAimVector()*4096))
+	local eye = MapRepeat and p:RealEyePos() or p:EyePos()
+	local strt = ship:RealLocalToWorld(ghost:RealWorldToLocal(eye))
+	local endp = ship:RealLocalToWorld(ghost:RealWorldToLocal(eye+p:RealAimVector()*4096))
+	if MapRepeat then
+		local cell = MapRepeat.CelledEnts[ship]
+		strt, endp = MapRepeat.CellToPos(strt, cell), MapRepeat.CellToPos(endp, cell)
+	end
 	return util.TraceLine{start = strt, endpos = endp, filter = p}
 end
 ------------------------------------------------------------------------------------------
@@ -544,15 +571,15 @@ function GH.GetInteriorEyeTrace(e,p)
 	local ghost = GH.SHIPS[e].MainGhost
 	--do the actual trace now
 	if !(IsValid(ghost) && IsValid(e)) then return {} end
-	local strt = p:EyePos()
-	local endp = p:EyePos()+p:RealAimVector()*4096
+	local strt = MapRepeat and p:RealEyePos() or p:EyePos()
+	local endp = strt+p:RealAimVector()*4096
 	if p.InShip != e then 
-		strt = WorldToLocal(strt,Angle(0,0,0),e:GetPos(),e:GetAngles())
+		strt = WorldToLocal(strt,Angle(0,0,0),physical(e),e:GetAngles())
 		strt = ghost:RealLocalToWorld(strt)
-		endp = WorldToLocal(endp,Angle(0,0,0),e:GetPos(),e:GetAngles())
+		endp = WorldToLocal(endp,Angle(0,0,0),physical(e),e:GetAngles())
 		endp = ghost:RealLocalToWorld(endp)
 	end
-	return util.TraceLine{start = strt, endpos = endp, filter = p}
+	return GH.TraceLine{start = strt, endpos = endp, filter = p}
 end
 -- An invalid object should cost one update, not the rest of the server tick.
 -- Keep the count after the affected hull has gone and rate-limit console noise.
@@ -579,16 +606,16 @@ local function extendVisibility(view, anchor, position, root, data)
 	-- from the visible ship as well as checking the viewer's virtual position.
 	local visible = anchor:TestPVS(root)
 	if view.InShip ~= root and not visible
-		and position:DistToSqr(root:LocalToWorld(data.Center)) > (data.Radius + 512)^2 then return end
+		and position:DistToSqr(root:RealLocalToWorld(data.Center)) > (data.Radius + 512)^2 then return end
 	AddOriginToPVS(data.MainGhost:GetRealPos())
-	if not visible or anchor ~= view or root:WaterLevel() > 1 then AddOriginToPVS(root:GetPos()) end
+	if not visible or anchor ~= view or root:WaterLevel() > 1 then AddOriginToPVS(physical(root)) end
 end
 
 hook.Add("SetupPlayerVisibility", "SLShipVis", function(ply, viewEntity)
 	if not next(GH.SHIPS) then return end
 	local view = IsValid(viewEntity) and viewEntity or ply
 	local anchor = IsValid(view.InShip) and view.InShip or view
-	local position = view:GetPos()
+	local position = physical(view)
 	if anchor ~= view then AddOriginToPVS(position) end
 	for root, data in pairs(GH.SHIPS) do
 		runUpdate(data, "visibility", extendVisibility, view, anchor, position, root, data)
@@ -722,17 +749,17 @@ function GH.PhysGhostTick(prop, proxy)
 			if gp:IsCollisionEnabled() ~= collide then gp:EnableCollisions(collide) end
 			if gp:GetMass() ~= po:GetMass() then gp:SetMass(po:GetMass()) end
 			if driving then
-				local goal = source:RealLocalToWorld(destination:RealWorldToLocal(gp:GetPos()))
+				local goal = source:RealLocalToWorld(destination:RealWorldToLocal(bonePosition(gp)))
 				local velocity = rotateVelocity(gp:GetVelocity(), destination, source)
-				po:SetVelocity(goal - po:GetPos() + velocity)
+				po:SetVelocity(goal - bonePosition(po) + velocity)
 				po:AddAngleVelocity(gp:GetAngleVelocity() - po:GetAngleVelocity())
 			else
 				if gp:IsMoveable() ~= po:IsMoveable() then
 					gp:EnableMotion(po:IsMoveable())
 				end
-				local pos = destination:RealLocalToWorld(source:RealWorldToLocal(po:GetPos()))
+				local pos = destination:RealLocalToWorld(source:RealWorldToLocal(bonePosition(po)))
 				local ang = destination:RealLocalToWorldAngles(source:RealWorldToLocalAngles(po:GetAngles()))
-				if gp:GetPos():DistToSqr(pos) > 0.0001 then gp:SetPos(pos) end
+				if bonePosition(gp):DistToSqr(pos) > 0.0001 then moveBone(gp, pos) end
 				if gp:GetAngles() ~= ang then gp:SetAngles(ang) end
 				if po:IsAsleep() then
 					if not gp:IsAsleep() then gp:Sleep() end
@@ -866,13 +893,7 @@ xpcall(function()
 	if ent:GetClass() == "rpg_missile" and IsValid(ply) then
 		ply.RocketHax = ent
 	end
-	if IsValid(ply) and MapRepeat then
-		if !ply.Cells then MapRepeat.SetCell(ply,"0 0 0") end
-		MapRepeat.SetCell(ent,ply.Cells[1])
-	elseif MapRepeat and ent:IsWeapon() then
-		--print(ent)
-		MapRepeat.ClaimWep(ent)
-	end
+	if MapRepeat then MapRepeat.AssignSpawn(ent, ply) end
 	if IsValid(ply) and GH.SHIPS[ply.InShip or ply.MyShip] then
 		local ship = (ply.InShip or ply.MyShip)
 		if not IsValid(GH.SHIPS[ship].MainGhost) then return end

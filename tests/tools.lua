@@ -124,6 +124,12 @@ local door = stockAction(2, true, ordinary)
 assert(door.HitPos == 90 and door.HitNormal == -1)
 trace = {Entity = insideProxy, HitPos = 1020, HitNormal = 1, HullTrace = true}
 assert(stockAction(2, true, ordinary).HitPos == 90)
+MapRepeat = {PosToCell = function(x) return "1 0 0", x - 27648 end}
+trace = {Entity = insideProxy, HitPos = 90, HitNormal = 1, HullTrace = true}
+assert(stockAction(2, true, ordinary).HitPos == 90, "projected occupant hit transformed twice")
+trace = {Entity = ghost, HitPos = 27648 + 1002, HitNormal = 1}
+assert(stockAction(2, true, root).HitPos == 108, "panel cell offset leaked into room anchor")
+MapRepeat = nil
 trace = {Entity = entity({SLIsGhost = true, SLMyGhost = real})}
 assert(not stockAction(2, true, real), "stale copy was used")
 assert(transfers == 0)

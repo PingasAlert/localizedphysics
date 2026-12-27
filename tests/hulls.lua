@@ -666,6 +666,8 @@ do
  player={GetAll=function() lists=lists+1; return passengers end}
  ents.RealFindInSphere=function() scans=scans+1; return {} end
  util.TraceLine=function(tr) rays=rays+1; return {HitPos=tr.endpos} end
+ local physicalTrace=gh.TraceLine
+ gh.TraceLine=util.TraceLine
  prop.WaterLevel=function() return 0 end
  prop.TestPVS=no
  function AddOriginToPVS(v) views=views+1 end
@@ -713,6 +715,7 @@ do
   passengers={}
   empty()
  end
+ gh.TraceLine=physicalTrace
  -- Inject an error into one object's entry check, then a second one into
  -- the same hull. Both other objects and the neighboring hull still run.
  local left,right=make(200,0),make(500,0)
@@ -735,3 +738,34 @@ do
  empty()
 end
 print('PASS  idle fast path, visibility, isolated failures and throttled diagnostics')
+
+-- Use different physical and public positions so a second offset or a
+-- wrapped ray inside the hidden room cannot pass by coincidence.
+do
+ local ship,passenger=make(650,0),playerObject()
+ gh.RegisterHull(ship)
+ expect(gh.UpdateHull(ship,0))
+ local delta=Vector(27648,0,0)
+ local original=gh.GetUnwrappedPos
+ gh.GetUnwrappedPos=prop.GetRealPos
+ MapRepeat={
+  CelledEnts={[ship]='1 0 0'},
+  SetCell=function(ent,cell) MapRepeat.CelledEnts[ent]=cell end,
+  CellToPos=function(v,cell) expect(cell=='1 0 0'); return v+delta end,
+ }
+ ship.GetPos=function(self) return self.pos+delta end
+ passenger.RealEyePos=passenger.GetRealPos
+ passenger.EyePos=ship.GetPos
+ passenger.RealAimVector=function() return Vector(1,0,0) end
+ expect(gh.ShipEat(ship,passenger))
+ expect(MapRepeat.CelledEnts[passenger]=='1 0 0')
+ ship.pos=Vector(800,0,0)
+ expect(near(gh.GetExteriorEyeTrace(passenger).HitPos.x,850+4096+delta.x))
+ expect(near(gh.GetInteriorEyeTrace(ship,passenger).HitPos.x,passenger.pos.x+4096))
+ gh.ShipSpit(ship,passenger,nil,true,true,true)
+ expect(not passenger.InShip and near(passenger.pos.x,850))
+ gh.UnHull(ship)
+ MapRepeat,gh.GetUnwrappedPos=nil,original
+ empty()
+end
+print('PASS  aiming and leaving a moving hull in a nonzero repeat cell')

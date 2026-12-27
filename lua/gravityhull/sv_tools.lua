@@ -69,8 +69,18 @@ local function install(weapon, class)
 			if not IsValid(owner) or owner.InShip ~= root or not data or data.Closing
 				or not IsValid(root) or not IsValid(data.MainGhost) then return end
 			local ghost = data.MainGhost
-			-- The shared TraceLine wrapper already projects occupant hit points.
-			if ent.MyShip or hit.HullTrace then hit.HitPos = visible(root, ghost, hit.HitPos) end
+			-- Repeat-map traces already project occupant hits for both shapes.
+			-- A panel is a copy, so first undo its cell offset if present.
+			if ent.MyShip then
+				local point = hit.HitPos
+				if MapRepeat then
+					local _, physical = MapRepeat.PosToCell(point)
+					point = physical
+				end
+				hit.HitPos = visible(root, ghost, point)
+			elseif hit.HullTrace and not MapRepeat then
+				hit.HitPos = visible(root, ghost, hit.HitPos)
+			end
 			hit.HitNormal = visible(root, ghost, ghost:GetRealPos() + hit.HitNormal) - root:GetPos()
 		end
 		if target.InShip then

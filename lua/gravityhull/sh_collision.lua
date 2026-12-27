@@ -39,6 +39,11 @@ function GH.HasHullCollision(ent)
 	return members[ent] ~= nil
 end
 
+function GH.CollisionRoot(ent)
+	local member = members[ent]
+	return member and member.root
+end
+
 function GH.SetCellCollision(ent, active)
 	if not ent then return end
 	cells[ent] = active or nil

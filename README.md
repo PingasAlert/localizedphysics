@@ -1,10 +1,10 @@
 # Gravity Hull Designator
 
-This branch focuses on ordinary Sandbox maps. Infinite Maps is experimental and disabled by default in [the loader](lua/autorun/gravityhull_init.lua).
+This branch includes the core stability and Sandbox fixes, plus experimental Infinite Maps support. Infinite Maps stays **off by default** in [the loader](lua/autorun/gravityhull_init.lua).
 
-Use matching addon versions on the server and clients. This branch includes the core stability fixes and the Sandbox fixes for editing rooms, aiming, tools, seats, physics copies, camera movement and rendering.
+Use matching addon versions on the server and clients. On repeat maps, clients wait for valid bounds and an initial cell snapshot. Traces can cross cell boundaries, vehicles move with their attached parts and the bundled map retains all its road rules.
 
-The [regression suite and in-game checklist](tests/README.md) cover both sets of changes. Live multiplayer testing and [performance measurements](tests/README.md#performance-sampling) are pending.
+See the [regression suite](tests/README.md) and [Infinite Maps checklist](tests/README.md#infinite-maps) for test setup and limits. Live multiplayer testing and [performance measurements](tests/README.md#performance-sampling) are pending.
 
 ## Original credits
 

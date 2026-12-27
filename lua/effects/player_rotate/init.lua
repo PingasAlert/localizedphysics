@@ -39,8 +39,9 @@ function EFFECT:Render()
 		GravHull.RestoreDrawing(data)
 		return
 	end
-	local offset, rotation = WorldToLocal(EyePos(), RenderAngles(),
-		GravHull.GetUnwrappedPos(data.S), data.S:GetAngles())
+	local eye = MapRepeat and MapRepeat.RealEyePos() or EyePos()
+	local ship = MapRepeat and MapRepeat.ViewPosition(data.S:GetPos()) or GravHull.GetUnwrappedPos(data.S)
+	local offset, rotation = WorldToLocal(eye, RenderAngles(), ship, data.S:GetAngles())
 	local r, g, b = render.GetColorModulation()
 	local alpha = render.GetBlend()
 	cam.Start3D(LocalToWorld(offset, rotation, data.G:GetRealPos(), data.G:GetRealAngles()))
@@ -66,7 +67,8 @@ function EFFECT:Think()
 		return true
 	end
 	local pos = WorldToLocal(ent:GetRealPos(), angle_zero, data.G:GetRealPos(), data.G:GetRealAngles())
-	pos = LocalToWorld(pos, angle_zero, GravHull.GetUnwrappedPos(data.S), data.S:GetAngles())
+	local ship = MapRepeat and MapRepeat.ViewPosition(data.S:GetPos()) or GravHull.GetUnwrappedPos(data.S)
+	pos = LocalToWorld(pos, angle_zero, ship, data.S:GetAngles())
 	local radius = ent:BoundingRadius()
 	local extent = Vector(radius, radius, radius)
 	self:SetRenderBoundsWS(pos - extent, pos + extent)

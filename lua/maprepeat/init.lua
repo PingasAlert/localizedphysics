@@ -1,76 +1,131 @@
--- Keep the legacy overrides out of both Lua realms until the map has supplied
--- usable bounds. A nil MapRepeat is the core's signal to use normal coordinates.
-local keys = {"left","right","top","bottom","down","up"}
-local function ValidBounds(bounds)
-	if not bounds then return false end
-	for i,key in ipairs(keys) do
+-- Loading a file must not change ordinary-map behavior. Build the two realms
+-- in the same order and only publish their hooks once the snapshot is ready.
+local keys = {"left", "right", "top", "bottom", "down", "up"}
+local function validBounds(bounds)
+	if type(bounds) ~= "table" then return false end
+	for i, key in ipairs(keys) do
 		local value = bounds[key]
-		-- Both PosToCell and the draw loop assume each axis straddles zero.
-		if not value or not (math.abs(value) >= 1 and math.abs(value) <= 16384) then return false end
+		if type(value) ~= "number" or not (math.abs(value) >= 1 and math.abs(value) <= 16384) then return false end
 		if (i % 2 == 1) ~= (value < 0) then return false end
 	end
 	return true
 end
 
-local function LoadModule(bounds)
-	MapRepeat = { Sync = bounds, Cells = { ["0 0 0"] = {} }, CelledEnts = {} }
-	include("maprepeat/sh_main.lua")
-	include(SERVER and "maprepeat/sv_main.lua" or "maprepeat/cl_main.lua")
-	MapRepeat.InstallHooks()
+local function activate(bounds, seed)
+	if not validBounds(bounds) then return end
+	if MapRepeat then MapRepeat.Shutdown() end
+	local map = {
+		Sync = bounds, Cells = {}, CelledEnts = {}, RGen = {},
+		Transition = {}, PosWrap = 0
+	}
+	local hooks, cleanup = {}, {}
+	function map.AddHook(event, id, fn)
+		hooks[#hooks + 1] = {event, id, fn}
+		if map.Installed then hook.Add(event, id, fn) end
+	end
+	function map.OnShutdown(fn)
+		cleanup[#cleanup + 1] = fn
+	end
+	function map.Override(tbl, key, fn)
+		local original = rawget(tbl, key)
+		tbl[key] = fn
+		map.OnShutdown(function()
+			if rawget(tbl, key) == fn then tbl[key] = original end
+		end)
+	end
+	function map.Shutdown()
+		if MapRepeat ~= map then return end
+		map.Installed = false
+		for _, entry in ipairs(hooks) do hook.Remove(entry[1], entry[2]) end
+		for i = #cleanup, 1, -1 do
+			local ok, err = pcall(cleanup[i])
+			if not ok then ErrorNoHalt("Map Repeater cleanup: " .. tostring(err) .. "\n") end
+		end
+		MapRepeat = nil
+	end
+
+	MapRepeat = map
+	local ok, err = pcall(function()
+		include("maprepeat/sh_cells.lua")
+		include("maprepeat/sh_main.lua")
+		if SERVER then include("maprepeat/sv_main.lua") end
+		seed(map)
+		for x = -1, 1 do
+			for y = -1, 1 do
+				for z = -1, 1 do map.GenCell(map.CellKey(x, y, z)) end
+			end
+		end
+		include("maprepeat/sh_traces.lua")
+		include(SERVER and "maprepeat/sv_crossings.lua" or "maprepeat/cl_main.lua")
+		map.AddHook("ShutDown", "MR_Stop", map.Shutdown)
+		map.FlushCollisions()
+		for _, entry in ipairs(hooks) do hook.Add(entry[1], entry[2], entry[3]) end
+		map.Installed = true
+	end)
+	if ok then return map end
+	map.Shutdown()
+	ErrorNoHalt("Map Repeater initialization: " .. tostring(err) .. "\n")
 end
 
 if SERVER then
-	AddCSLuaFile("maprepeat/sh_main.lua")
-	AddCSLuaFile("maprepeat/cl_main.lua")
-
-	-- Brush keyvalues arrive before InitPostEntity, sometimes even before the
-	-- info_maprepeat entity. Keep only the relevant ones until map detection.
-	local pending = {}
-	hook.Add("EntityKeyValue", "MR_CollectKeys", function(ent,key,value)
-		if key == "ref" or key == "space" or key:match("^cell%d*$") then
-			pending[#pending+1] = {ent,key,value}
-		end
-	end)
-	hook.Add("InitPostEntity", "MR_DetectMap", function()
-		hook.Remove("EntityKeyValue", "MR_CollectKeys")
-		hook.Remove("InitPostEntity", "MR_DetectMap")
-		for _,info in ipairs(ents.FindByClass("info_maprepeat")) do
-			local bounds = info.MapRepeatBounds
-			if ValidBounds(bounds) then
-				LoadModule(bounds)
-				for _,entry in ipairs(pending) do
-					if IsValid(entry[1]) then MapRepeat.ApplyKeyValue(unpack(entry)) end
-				end
-				for x=-1,1 do
-					for y=-1,1 do
-						for z=-1,1 do MapRepeat.GenCell(x.." "..y.." "..z) end
-					end
-				end
-				break
-			end
-		end
-	end)
-
-	util.AddNetworkString("maprepeat_ready")
-	util.AddNetworkString("maprepeat_install")
-	local sent = setmetatable({}, {__mode = "k"})
-	net.Receive("maprepeat_ready", function(_,ply)
-		if not MapRepeat or not IsValid(ply) or sent[ply] then return end
-		sent[ply] = true
-		net.Start("maprepeat_install")
-			for _,key in ipairs(keys) do net.WriteFloat(MapRepeat.Sync[key]) end
-		net.Send(ply)
-		MapRepeat.PlayerData(ply)
-	end)
-else
-	hook.Add("InitPostEntity", "MR_Ready", function()
-		net.Start("maprepeat_ready")
-		net.SendToServer()
-	end)
-	net.Receive("maprepeat_install", function()
-		if MapRepeat then return end
-		local bounds = {}
-		for _,key in ipairs(keys) do bounds[key] = net.ReadFloat() end
-		if ValidBounds(bounds) then LoadModule(bounds) end
-	end)
+	for _, file in ipairs({"sh_main", "sh_cells", "sh_traces", "sh_sync", "cl_main"}) do
+		AddCSLuaFile("maprepeat/" .. file .. ".lua")
+	end
 end
+local synchronize = include("maprepeat/sh_sync.lua")(keys, validBounds, activate)
+if not SERVER then return end
+
+-- EntityKeyValue can precede info_maprepeat, and key order varies by map.
+local pending = {}
+local function collect(ent, key, value)
+	key = string.lower(key)
+	if key == "ref" or key == "space" or key:match("^cell%d*$") then
+		pending[#pending+1] = {ent, key, value}
+	end
+end
+
+local function findBounds()
+	for _, info in ipairs(ents.FindByClass("info_maprepeat")) do
+		if validBounds(info.MapRepeatBounds) then return info.MapRepeatBounds end
+	end
+end
+
+local function applyKeys(map)
+	for _, entry in ipairs(pending) do
+		if IsValid(entry[1]) then map.ApplyKeyValue(entry[1], entry[2], entry[3]) end
+	end
+	pending = {}
+	map.FinalizeRules()
+end
+
+hook.Add("EntityKeyValue", "MR_CollectKeys", collect)
+hook.Add("InitPostEntity", "MR_DetectMap", function()
+	hook.Remove("EntityKeyValue", "MR_CollectKeys")
+	hook.Remove("InitPostEntity", "MR_DetectMap")
+	local bounds = findBounds()
+	if not bounds then pending = {} return end
+
+	activate(bounds, function(map)
+		map.ApplyKeyValue(nil, "space", bounds.space)
+		applyKeys(map)
+		map.AssignInitialCells()
+		map.AddHook("EntityKeyValue", "MR_RefreshKeys", collect)
+		-- Leave game.CleanUpMap, its filters, callback and return values
+		-- entirely to the engine. Re-read the recreated brushes afterwards.
+		map.AddHook("PostCleanupMap", "MR_Refresh", function()
+			local fresh = findBounds()
+			if not fresh then
+				map.StopClients()
+				map.Shutdown()
+				return
+			end
+			for _, key in ipairs(keys) do map.Sync[key] = fresh[key] end
+			map.Space = nil
+			map.ApplyKeyValue(nil, "space", fresh.space)
+			applyKeys(map)
+			map.AssignInitialCells()
+			map.ResyncClients()
+		end)
+		synchronize(map)
+	end)
+end)

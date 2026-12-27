@@ -1,49 +1,31 @@
-MapRepeat.Sync = MapRepeat.Sync or {}
-MapRepeat.RGen = MapRepeat.RGen or {}
-MapRepeat.Cells = MapRepeat.Cells or {}
+local map = MapRepeat
+local cells, assigned = map.Cells, map.CelledEnts
+local memberships, published, pending = {}, {}, {}
+local origin = "0 0 0"
 
--- An entity may change cells from a physics callback. Publish collision
--- membership and refresh its contact rules together, outside the simulation.
--- The hook below only sees the last completed update on either realm.
-local collisionCells, queuedCells, unresolved = {}, {}, {}
-function MapRepeat.QueueCellCollision(ent, cell, replace)
-	local queue = queuedCells
-	if CLIENT and type(ent) == "number" then
-		if IsValid(Entity(ent)) then ent = Entity(ent) else queue = unresolved end
-	end
-	local cells = queue[ent] or collisionCells[ent]
-	if cells and cells[cell] and (not replace or table.Count(cells) == 1) then return end
-	if replace or not cells then
-		cells = {}
-	elseif not queue[ent] then
-		cells = table.Copy(cells)
-	end
-	cells[cell] = true
-	queue[ent] = cells
+-- Movement and generation only queue changes. Never modify contact rules
+-- during a physics callback or call into generation from ShouldCollide.
+local function queue(ent)
+	pending[ent] = true
 end
 
-if CLIENT then
-	hook.Add("NetworkEntityCreated","MR_CollisionResolve",function(ent)
-		local index = ent:EntIndex()
-		if not unresolved[index] then return end
-		queuedCells[ent] = unresolved[index]
-		unresolved[index] = nil
-	end)
-end
-hook.Add("Think","MR_CollisionRefresh",function()
-	for ent,cells in pairs(queuedCells) do
-		queuedCells[ent] = nil
+function map.FlushCollisions()
+	for ent in pairs(pending) do
+		pending[ent] = nil
 		if IsValid(ent) then
-			collisionCells[ent] = cells
-			GravHull.SetCellCollision(ent,true)
+			local current
+			if assigned[ent] or map.RGen[ent] then
+				current = {}
+				for cell in pairs(memberships[ent] or {}) do current[cell] = true end
+			end
+			published[ent] = current
+			GravHull.SetCellCollision(ent, current ~= nil)
 		end
 	end
-end)
-hook.Add("EntityRemoved","MR_CollisionRemove",function(ent)
-	collisionCells[ent],queuedCells[ent] = nil,nil
-end)
-hook.Add("ShouldCollide","SL_MRCollide",function(a,b)
-	local left,right = collisionCells[a],collisionCells[b]
+end
+map.AddHook("Think", "MR_CollisionRefresh", map.FlushCollisions)
+map.AddHook("ShouldCollide", "SL_MRCollide", function(a, b)
+	local left, right = published[a], published[b]
 	if not left or not right then return end
 	if GravHull.HasHullCollision(a) or GravHull.HasHullCollision(b) then return end
 	for cell in pairs(left) do
@@ -52,183 +34,125 @@ hook.Add("ShouldCollide","SL_MRCollide",function(a,b)
 	return false
 end)
 
-function MapRepeat.CellToArray(cell) -- Get values from the cell
-	if !cell then return end
-	local c = {}
-	local i = string.find(cell,' ') -- Find the spaces in between the numbers we want
-	c[1] = string.sub(cell,1,i-1) -- Find X
- 	c[2] = string.sub(cell,i+1,string.find(cell,' ',i+1)-1) -- Find Y
-	c[3] = string.sub(cell,string.find(cell,' ',i+1)+1) -- Find Z
-	return c
+local function publish(ent, cell)
+	assigned[ent] = cell
+	if CLIENT and ent == LocalPlayer() then
+		local coords = map.CellToArray(cell)
+		ent.CellStr = coords and cell or nil
+		ent.Cell = coords and Vector(coords[1], coords[2], coords[3]) or nil
+	end
+	queue(ent)
 end
-local srv_genned = {} -- Make an empty table
-function MapRepeat.GenCell(cell) -- Generate the cell!
-	if !cell then return end -- If invalid cell, abort
-	local c = MapRepeat.CellToArray(cell) -- Get the values from the cell
-	MapRepeat.Cells[cell] = MapRepeat.Cells[cell] or {} -- Script error prevention
-	if MapRepeat.Cells[cell].gen then return end -- If the cell has already been generated, abort
-	MapRepeat.Cells[cell].gen = true -- Stop the cell from being generated again (related to the above line^)
-	for e,t in pairs(MapRepeat.RGen) do -- If we need to randomly generate
-		for k,v in pairs(t) do
-			if type(v) == 'table' then -- If the value is a table (which we want)
-				local pass = true -- First pass
-				local send = false -- Default send to false
-				local p = {false,false,false} -- X Y and Z haven't been set up yet.
-				for i=1,3 do -- For loop to get the three values, X Y and Z
-					local token = string.sub(v[i],1,1) -- Find X Y and Z
-					if token == '%' and CLIENT then -- If it's a random chance, run the following on client
-						if !srv_genned[cell] then -- If it's not already generated
-							RunConsoleCommand("sl_mr_gencell",cell) -- Generate it
-							srv_genned[cell] = true -- Label it as generated
-						end
-						pass = false -- Reset pass
-					elseif token == '%' and SERVER then -- If it's a random chance, run on server:
-						pass = (math.random(1,100) < (tonumber(string.sub(v[i],2)) or 0)) -- Do random chance
-						send = true -- Set up send
-						p[i] = true -- Value has been set (X Y or Z)
-					end 
-				end
-				if pass and -- If we've done the first pass
-				    ((v[1] == c[1]) or (v[1] == '?') or p[1]) and -- If X is a number, ?, or has been RGen'd
-					((v[2] == c[2]) or (v[2] == '?') or p[2]) and -- If Y is a number, ?, or has been RGen'd
-					((v[3] == c[3]) or (v[3] == '?') or p[3]) then -- If Z is a number, ?, or has been RGen'd
-					if send then -- If we can send
-						MapRepeat.AddCell(e,cell) -- Add the cell
-					else -- If not,
-						MapRepeat.QueueCellCollision(e,cell,false)
-						MapRepeat.Cells[cell][e] = true -- Set ent to be in the cell
-						if SERVER and e and e != NULL then -- If e isn't invalid, run serverside:
-							e.Cells = e.Cells or {} -- Script error prevention
-							e.Cells[#e.Cells+1] = cell -- Add to cell table
-						end
-					end
+
+function map.ClearCells(ent)
+	for cell in pairs(memberships[ent] or {}) do
+		local group = cells[cell]
+		if group then
+			group[ent] = nil
+			if not next(group) then cells[cell] = nil end
+		end
+	end
+	memberships[ent] = nil
+	if SERVER and IsValid(ent) then ent.Cells = nil end
+	publish(ent, map.RGen[ent] and true or nil)
+end
+
+-- Generated memberships belong to the deterministic rule cache, not to
+-- the network snapshot. Keep a cell while any live object occupies it.
+function map.ForgetGenerated(cell)
+	local group = cells[cell]
+	if not group then return true end
+	for ent in pairs(group) do
+		if ent ~= "gen" and not map.RGen[ent] then return false end
+	end
+	for ent in pairs(group) do
+		if ent ~= "gen" then
+			memberships[ent][cell] = nil
+			if SERVER and IsValid(ent) and ent.Cells then
+				for i, key in ipairs(ent.Cells) do
+					if key == cell then table.remove(ent.Cells, i) break end
 				end
 			end
+			queue(ent)
 		end
 	end
+	cells[cell] = nil
+	return true
 end
-function MapRepeat.InCell(e,cell) --  Is this ent in this cell?
-	if !IsEntity(e) then return end
-	if SERVER then 
-		if !e.Cells then return false end -- If the ent doesn't have a cell, say no
-		for _,c in pairs(e.Cells) do
-			if c == cell then return true end -- If the ent's cell matches the cell table, say yes
+
+function map.AddCell(ent, cell, generated)
+	if not IsValid(ent) or not map.CellToArray(cell) then return end
+	local group = cells[cell] or {}
+	if group[ent] then return end
+	cells[cell], group[ent] = group, true
+	local set = memberships[ent] or {}
+	memberships[ent], set[cell] = set, true
+	if SERVER then
+		ent.Cells = ent.Cells or {}
+		ent.Cells[#ent.Cells + 1] = cell
+	end
+	if generated or map.RGen[ent] or assigned[ent] then
+		publish(ent, true)
+	else
+		publish(ent, cell)
+	end
+	if not generated and map.Changed then map.Changed(ent) end
+end
+
+function map.SetCell(ent, cell)
+	if not IsValid(ent) or map.RGen[ent] then return end
+	local c = map.CellToArray(cell)
+	if not c then return end
+	cell = map.CellKey(c[1], c[2], c[3])
+	if assigned[ent] ~= cell then
+		map.ClearCells(ent)
+		map.AddCell(ent, cell)
+	end
+	if not (cells[cell] and cells[cell].gen) then map.GenCell(cell) end
+	if SERVER then map.UpdateGravity(ent, c[3]) end
+end
+
+function map.InCell(ent, cell)
+	if not IsEntity(ent) then return false end
+	-- Hidden panels and proxies follow their hull's membership without
+	-- acquiring a second position offset or independent space gravity.
+	local root = ent.GHProxyRoot or ent.MyShip or (GravHull and GravHull.CollisionRoot and GravHull.CollisionRoot(ent))
+	if IsValid(root) and type(assigned[root]) == "string" then return assigned[root] == cell end
+	if assigned[ent] or map.RGen[ent] then
+		return cells[cell] ~= nil and cells[cell][ent] == true
+	end
+	if ent:IsWorld() or ent:GetMoveType() == MOVETYPE_NONE or (CLIENT and ent:EntIndex() <= 0) then
+		return true
+	end
+	return cell == origin
+end
+
+function map.SameCell(a, b)
+	local first, second = assigned[a], assigned[b]
+	if type(first) == "string" then return map.InCell(b, first) end
+	if type(second) == "string" then return map.InCell(a, second) end
+	if not first or not second then return true end
+	for cell in pairs(memberships[a] or {}) do
+		if map.InCell(b, cell) then return true end
+	end
+	return false
+end
+
+map.AddHook("EntityRemoved", "MR_Forget", function(ent)
+	if assigned[ent] or map.RGen[ent] then
+		if map.Removed then map.Removed(ent) end
+		map.RGen[ent] = nil
+		map.ClearCells(ent)
+	end
+	published[ent], pending[ent] = nil, nil
+end)
+
+map.OnShutdown(function()
+	for ent in pairs(published) do GravHull.SetCellCollision(ent, false) end
+	for ent in pairs(assigned) do
+		if IsValid(ent) then
+			if SERVER then ent.Cells = nil end
+			if CLIENT and ent == LocalPlayer() then ent.Cell, ent.CellStr = nil, nil end
 		end
-		return false -- Otherwise, say no
-	else return (MapRepeat.Cells[cell] and (MapRepeat.Cells[cell][e] or MapRepeat.Cells[cell][e:EntIndex()])) or MapRepeat.CelledEnts[e] == cell or MapRepeat.CelledEnts[e:EntIndex()] == cell end
-	-- ^Crazy stuff to find out the cell
-end
-function MapRepeat.CellToPos(_pos,cell) -- Get position in cell
-	local pos = _pos
-	local c = MapRepeat.CellToArray(cell) -- Get cell values
-	if !c then return pos end -- If the cell has no values, just return pos
-	local s = MapRepeat.Sync
-	local cx = (s.right or 0) - (s.left or 0) -- Right/Left
-	local cy = (s.bottom or 0) - (s.top or 0) -- Bottom/Top
-	local cz = (s.up or 0) - (s.down or 0) -- Up/Down
-	pos.x = pos.x + (cx * (tonumber(c[1]) or 0))
-	pos.y = pos.y + (cy * (tonumber(c[2]) or 0))
-	pos.z = pos.z + (cz * (tonumber(c[3]) or 0))
-	return pos
-end
-function MapRepeat.PosToCell(_pos,_pos2) -- Get the cell the position is in
-	local pos,pos2 = _pos,_pos2
-	local s = MapRepeat.Sync
-	local cx = (s.right or 0) - (s.left or 0) -- Right/Left
-	local cy = (s.bottom or 0) - (s.top or 0) -- Bottom/Top
-	local cz = (s.up or 0) - (s.down or 0) -- Up/Down
-	local x,y,z
-	if pos.x >= 0 then x = math.floor((pos.x+(s.right or 0))/cx)
-	else x = math.ceil((pos.x+(s.left or 0))/cx) end
-	if pos.y >= 0 then y = math.floor((pos.y+(s.bottom or 0))/cy)
-	else y = math.ceil((pos.y+(s.top or 0))/cy) end
-	if pos.z >= 0 then z = math.floor((pos.z+(s.up or 0))/cz)
-	else z = math.ceil((pos.z+(s.down or 0))/cz) end
-	pos.x = pos.x - (cx * x)
-	pos.y = pos.y - (cy * y)
-	pos.z = pos.z - (cz * z)
-	if pos2 then
-		pos2.x = pos2.x - (cx * x)
-		pos2.y = pos2.y - (cy * y)
-		pos2.z = pos2.z - (cz * z)
 	end
-	if x == -0 then x = 0 end
-	if y == -0 then y = 0 end
-	if z == -0 then z = 0 end
-	return x..' '..y..' '..z, pos,pos2 -- Return cell number as a string and the two positions
-end
-
--- Apply cell membership only to entities considered by the engine. Building a
--- new exclusion list from ents.GetAll for every eye trace scales with the map.
-local function cellFilter(trace, cell, allowStatic)
-	local original = trace.filter
-	local lookup
-	if type(original) == "table" and not IsEntity(original) then
-		lookup = {}
-		for _, item in ipairs(original) do lookup[item] = true end
-	end
-	return function(ent)
-		if not MapRepeat.InCell(ent, cell) and not (allowStatic and ent:GetMoveType() == MOVETYPE_NONE) then
-			return false
-		end
-		if lookup then
-			local listed = lookup[ent] or lookup[ent:GetClass()] or false
-			if trace.whitelist then return listed end
-			return not listed
-		end
-		if type(original) == "function" then return original(ent) end
-		return ent ~= original
-	end
-end
-
-local function copyPoint(point)
-	if not point then return Vector() end
-	return Vector(point.x, point.y, point.z)
-end
-
-local function cellTrace(fn, trace, line, ...)
-	local query = {}
-	for key, value in pairs(trace) do query[key] = value end
-	local cell, start, finish = MapRepeat.PosToCell(copyPoint(trace.start), copyPoint(trace.endpos))
-	query.start, query.endpos = start, finish
-	query.filter, query.whitelist = cellFilter(trace, cell, line and SERVER), nil
-	local result = fn(query, ...)
-	if result then
-		if result.StartPos then result.StartPos = MapRepeat.CellToPos(result.StartPos, cell) end
-		-- For a line the core decides whether the hit is on a hull occupant.
-		if not line and result.HitPos then result.HitPos = MapRepeat.CellToPos(result.HitPos, cell) end
-	end
-	return result, cell
-end
-
--- Stock util.QuickTrace delegates to util.TraceLine and needs no override.
-function MapRepeat.TraceLine(trace)
-	return cellTrace(GravHull.TraceLine, trace, true)
-end
-
-util.RealTraceEntity = util.RealTraceEntity or util.TraceEntity
-function util.TraceEntity(trace, ent)
-	if not MapRepeat then return util.RealTraceEntity(trace, ent) end
-	local result = cellTrace(util.RealTraceEntity, trace, false, ent)
-	return result
-end
-
-util.RealTraceHull = util.RealTraceHull or util.TraceHull
-function util.TraceHull(trace)
-	if not MapRepeat then return util.RealTraceHull(trace) end
-	local result = cellTrace(util.RealTraceHull, trace, false)
-	return result
-end
-
-if !RealCleanUpMap then -- If we don't know what RealCleanUpMap is
-	RealCleanUpMap = game.CleanUpMap -- RealCleanUpMap is just a duplicate of CleanUpMap
-end
-function game.CleanUpMap(send, filters) -- Override for CleanUpMap
-	if !MapRepeat then -- If MapRepeat isn't active
-		game.CleanUpMap = RealCleanUpMap -- Reset to normal CleanUpMap
-		return game.CleanUpMap(send,filters) -- Perform normal CleanUpMap
-	end
-	if type(filters) != 'table' then filters = {filters} end -- If the filters aren't a table, set them to a table
-	if !table.HasValue(filters,"func_brush") then filters[#filters+1] = "func_brush" end -- Add all func_brushes to the filters
-	return RealCleanUpMap(send, filters) -- Return CleanUpMap with the new filters
-end
+end)

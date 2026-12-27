@@ -46,12 +46,8 @@ end
 -- Desc: Translate a physical hit on a hull occupant back to ship space.
 ------------------------------------------------------------------------------------------
 
-function util.TraceLine(tab)
-	local active = SERVER and GH.SHIPS or GH.SHIPCONTENTS
-	if not MapRepeat and not (active and next(active)) then return GH.TraceLine(tab) end
-	local trace = MapRepeat and MapRepeat.TraceLine or GH.TraceLine
-	local tr, cell = trace(tab)
-	if not tr then return end
+function GH.ResolveTrace(tr, cell)
+	if not tr or not tr.HitPos then return tr end
 	local ship, ghost
 	if IsValid(tr.Entity) then ship, ghost = GH.HullFrame(tr.Entity, true) end
 	if ship then
@@ -63,6 +59,13 @@ function util.TraceLine(tab)
 		tr.HitPos = MapRepeat.CellToPos(tr.HitPos, cell)
 	end
 	return tr
+end
+
+function util.TraceLine(tab)
+	if MapRepeat and MapRepeat.TraceLine then return MapRepeat.TraceLine(tab) end
+	local active = SERVER and GH.SHIPS or GH.SHIPCONTENTS
+	if not (active and next(active)) then return GH.TraceLine(tab) end
+	return GH.ResolveTrace(GH.TraceLine(tab))
 end
 
 local function direction(aim, ship, ghost)
