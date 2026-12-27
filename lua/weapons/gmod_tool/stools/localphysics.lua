@@ -32,7 +32,6 @@ function TOOL.BuildCPanel(cp)
 	cp:AddControl("Slider",{Label = "Gravity Percentage", Description = "The percentage of normal gravity to apply to players and objects inside. Works with players and other objects! Works for NPCs.",
 							Type = "Integer", Min = 0, Max = 500, Command = "localphysics_gravity"})
 	cp:AddControl("Button",{Label = "Help", Description = "Brief help/FAQ", Command = "ghd_help"})
-	cp:AddControl("Button",{Label = "Fix Camera", Description = "If you're teleporting to the sky when you enter a ship, click this until it works. Works just like Gravity Hull!", Command = "ghd_fixcamera"})
 end
 --Designate Hull
 function TOOL:LeftClick(tr)

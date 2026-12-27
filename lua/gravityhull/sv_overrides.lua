@@ -1,28 +1,7 @@
 local GH = GravHull
-local PLY = FindMetaTable("Player")
 local ENT = FindMetaTable("Entity")
 local PHY = FindMetaTable("PhysObj")
 
-------------------------------------------------------------------------------------------
--- Name: OldSetViewEntity
--- Desc: Save the original function elsewhere.
-------------------------------------------------------------------------------------------
-if !PLY.OldSetViewEntity then
-	PLY.OldSetViewEntity = PLY.SetViewEntity
-end
-
-------------------------------------------------------------------------------------------
--- Name: SetViewEntity
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-function PLY:SetViewEntity(ent)
-	if IsValid(ent) then
-		self:SendLua("SLViewEnt = Entity(" .. ent:EntIndex() .. ")")
-	else
-		self:SendLua("SLViewEnt = nil")
-	end
-	self:OldSetViewEntity(ent)
-end
 
 ------------------------------------------------------------------------------------------
 -- Name: SetNotSolid
@@ -86,77 +65,102 @@ function GH.AddGhostRedirect(name)
 	end
 end
 
-------------------------------------------------------------------------------------------
--- Name: TranslateConstraint
--- Desc: Override constraint arguments for physghosts.
-------------------------------------------------------------------------------------------
-function GH.TranslateConstraint(_e1,_e2,_p1,_p2)
-	local e1,e2,p1,p2 = _e1,_e2,_p1,_p2
-	if e1 and e1.SLIsGhost and IsValid(e1.SLMyGhost) then e1 = e1.SLMyGhost end
-	if e2 and e2.SLIsGhost and IsValid(e2.SLMyGhost) then e2 = e2.SLMyGhost end
-	if e1 and e2 and e1.InShip != e2.InShip then
-		if GH.SHIPS[e1.InShip] then
-			local isship = (e2.MyShip or (e2.Ghost and e2.Ghost.MyShip)) == e1.InShip
-			if GH.EntInShip(e1.InShip, e2) and !isship then 
-				GH.ShipEat(e1.InShip,e2)
-			elseif GH.EntInShip(e1.InShip, e2, GH.SHIPS[e1.InShip].MainGhost) and !isship then
-				GH.ShipEat(e1.InShip,e2,true)
-			else
-				for k,v in pairs(GH.ConstrainedEntities(e1)) do
-					GH.ShipSpit(e1.InShip,v)
-				end
-			end
-		end
-		if GH.SHIPS[e2.InShip] then 
-			local isship = (e1.MyShip or (e1.Ghost and e1.Ghost.MyShip)) == e2.InShip
-			if GH.EntInShip(e2.InShip, e1) and !isship then
-				GH.ShipEat(e2.InShip,e1)
-			elseif GH.EntInShip(e2.InShip, e1, GH.SHIPS[e2.InShip].MainGhost) and !isship then
-				GH.ShipEat(e2.InShip,e1,true)
-			else
-				for k,v in pairs(GH.ConstrainedEntities(e2)) do
-					GH.ShipSpit(e2.InShip,v)
-				end
-			end
-		end
-	else
-	/*	if p1 and p2 then --pos-based constraint
-			p1 = e1:RealLocalToWorld(_e1:RealWorldToLocal(p1))
-			p2 = e2:RealLocalToWorld(_e2:RealWorldToLocal(p2))
-		end*/
+-- Resolve both kinds of copies by ownership. Never give a tool or a
+-- constraint a stale copy just because the original has disappeared.
+function GH.ToolTarget(ent)
+	if not IsValid(ent) then return ent end
+	if ent.SLIsGhost then
+		local original = ent.SLMyGhost
+		if IsValid(original) and GH.PHYSGHOSTS[original] == ent then return original end
+		return
 	end
-	if MapRepeat and (p1 or p2) then
-		local c1,c2
-		if p1 then c1,p1 = MapRepeat.PosToCell(p1) end
-		if p2 then c2,p2 = MapRepeat.PosToCell(p2) end
+	if ent.MyShip then
+		local data = GH.SHIPS[ent.MyShip]
+		local original = data and data.Ghosts[ent]
+		if IsValid(original) and original.Ghost == ent then return original end
+		return
 	end
-	return e1,e2,p1,p2
+	return ent
 end
 
-------------------------------------------------------------------------------------------
--- Name: AddConstraintRedirect
--- Desc: Override constraint functions for physghosts.
-------------------------------------------------------------------------------------------
-function GH.AddConstraintRedirect(name)
-	local rnam = "Real"..name
-	constraint[rnam] = constraint[rnam] or constraint[name]
-	constraint[name] = function(...)
-		local narg = table.Copy({...})
-		local k1,k2,k3,k4 = 'n','n','n','n'
-		for k,v in pairs(narg) do
-			if type(v) == 'Entity' then
-				if k1 != 'n' then k2 = k else k1 = k end
-			end
-			if type(v) == 'Vector' then
-				if k3 != 'n' then k4 = k else k3 = k end
-			end
+-- Most constraint constructors start with Ent1, Ent2. These three take
+-- the player first. A Keepupright has only one endpoint. No vector is an
+-- endpoint: local anchors and axes must be passed through unchanged.
+local playerFirst = {Hydraulic = true, Muscle = true, Winch = true}
+
+local function involved(ent)
+	return IsValid(ent) and (ent.SLIsGhost or ent.MyShip or ent.InShip)
+end
+
+local function releaseGroup(ent, moved)
+	local root = ent.InShip
+	if not root then return true end
+	local data = GH.SHIPS[root]
+	if not data or data.Closing or not IsValid(root) or not IsValid(data.MainGhost) then return false end
+	for member in pairs(GH.ConstrainedEntities(ent)) do
+		if member.InShip == root then
+			moved[member] = root
+			-- Re-entry must wait until the new constraint has joined the groups.
+			GH.ShipSpit(root, member, nil, true, true, true)
+			if member.InShip then return false end
 		end
-		narg.n = nil
-		if MapRepeat then MapRepeat.PosWrap = MapRepeat.PosWrap + 1 end
-		narg[k1],narg[k2],narg[k3],narg[k4] = GH.TranslateConstraint(narg[k1],narg[k2],narg[k3],narg[k4])
-		local out = constraint[rnam](unpack(narg))
-		if MapRepeat then MapRepeat.PosWrap = MapRepeat.PosWrap - 1 end
-		return out
+	end
+	return not ent.InShip
+end
+
+local function construct(fn, first, pair, moved, ...)
+	local args = {...}
+	local a = GH.ToolTarget(args[first])
+	local b = pair and GH.ToolTarget(args[first + 1])
+	if not a or (pair and not b) then return false end
+	args[first] = a
+	if pair then
+		args[first + 1] = b
+		-- NoCollide disables a contact without physically joining the bodies.
+		if pair ~= "NoCollide" and a.InShip ~= b.InShip then
+			-- A physical link cannot span different hidden rooms. Move the
+			-- connected groups together into the visible world first.
+			if not releaseGroup(a, moved) or not releaseGroup(b, moved) then return false end
+		end
+	end
+	return fn(unpack(args, 1, select("#", ...)))
+end
+
+local function finish(map, previous, moved, ok, ...)
+	if map then map.PosWrap = previous end
+	local success = ok and select(1, ...)
+	for member, root in pairs(moved) do
+		if not success and IsValid(member) and not member.InShip and GH.SHIPS[root] then
+			-- Undo the frame change if the engine refused the constraint.
+			local restored, err = pcall(GH.ShipEat, root, member)
+			if not restored then ErrorNoHalt("GHD constraint rollback: " .. tostring(err) .. "\n") end
+		elseif success then
+			local proxy = GH.PHYSGHOSTS[member]
+			if IsValid(proxy) and not proxy.Permanent then GH.ReleasePhysGhost(member, proxy) end
+		end
+	end
+	if not ok then error((...), 0) end
+	return ...
+end
+
+function GH.AddConstraintRedirect(name)
+	local saved = "Real" .. name
+	local fn = constraint[saved] or constraint[name]
+	if not fn then return end
+	constraint[saved] = fn
+	local first = playerFirst[name] and 2 or 1
+	local pair = name ~= "Keepupright" and name
+	constraint[name] = function(...)
+		local map = MapRepeat
+		local redirect = involved(select(first, ...)) or (pair and involved(select(first + 1, ...)))
+		if not redirect and not map then return fn(...) end
+		local moved = {}
+		local previous = map and map.PosWrap
+		if map then map.PosWrap = (previous or 0) + 1 end
+		-- Pass the entire protected call to finish, including nil holes and
+		-- trailing values used by undo, cleanup and controller registration.
+		if not redirect then return finish(map, previous, moved, pcall(fn, ...)) end
+		return finish(map, previous, moved, pcall(construct, fn, first, pair, moved, ...))
 	end
 end
 

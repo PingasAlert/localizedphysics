@@ -134,188 +134,149 @@ GH.EntityFireBullets = function(self,tbl)
 	end
 end
 
-------------------------------------------------------------------------------------------
--- Name: GetPos
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-ENT.GetPos = function(self,_nomr)
-	if GH.DebugOverride and !IsValid(self) then error("Tried to use a NULL entity!",2) end
-    self.UsedFakePos = true
-	local nomr = _nomr
-	if MapRepeat and MapRepeat.PosWrap and MapRepeat.PosWrap > 0 then nomr = true end
-	if self.FakePosTime == CurTime() then return self.FakePos end
-    if SERVER and (IsValid(self.InShip or self.MyShip) and GH.SHIPS[self.InShip or self.MyShip]) or
-       CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self]) then
-        if self:IsWeapon() then
-            return self:GetRealPos()
-        else
-            local data = SERVER and (GH.SHIPS[self.InShip or self.MyShip]) or
-                         CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self])
-            local s,g = (self.InShip or self.MyShip or data.S), (data.MainGhost or data.G)
-			if (IsValid(s) && IsValid(g)) then
-				local pos,ang = WorldToLocal(self.RealPos or self:GetRealPos(),self.RealAng or self:GetRealAngles(),g.RealPos or g:GetRealPos(),g.RealAng or g:GetRealAngles())
-				pos,ang = LocalToWorld(pos,ang,s:GetPos(nomr),s:GetAngles()) --recursive so you can live out your inception fantasies
-				self.FakePos = pos
-				self.FakePosTime = CurTime()
-				return pos or self:GetRealPos()
-			else
-				return self:GetRealPos()
-			end
-        end
-    elseif SERVER and !nomr and MapRepeat and self.Cells and #self.Cells == 1 then
-		return MapRepeat.CellToPos(self:GetRealPos(),self.Cells[1])
-	elseif CLIENT and !nomr and MapRepeat and type(MapRepeat.CelledEnts[self]) == 'string' then
-		return MapRepeat.CellToPos(self:GetRealPos(),MapRepeat.CelledEnts[self])
-	else
-		return self:GetRealPos()
-    end
-end
-
-
-------------------------------------------------------------------------------------------
--- Name: SetPos
--- Desc: Override the SetPos function; required for proper teleportation.
-------------------------------------------------------------------------------------------
-if !ENT.SetRealPos then
-	ENT.SetRealPos = ENT.SetPos
-end
-ENT.SetPos = function(self,pos,_nomr)
-	local nomr = _nomr
-	if MapRepeat and MapRepeat.PosWrap and MapRepeat.PosWrap > 0 then nomr = true end
+-- Read both frames on each query. A prop, its room or the player's hull
+-- membership can change between two calls in the same simulation tick.
+function GH.HullFrame(ent, occupantsOnly)
+	local ship, ghost
 	if SERVER then
-		if IsValid(self.InShip) and GH.SHIPS[self.InShip] then
-			local S,G = self.InShip,GH.SHIPS[self.InShip].MainGhost
-			if IsValid(S) && IsValid(G) then
-				local npos = WorldToLocal(pos,Angle(0,0,0),S:GetPos(),S:GetAngles())
-				npos = LocalToWorld(npos,Angle(0,0,0),G:GetRealPos(),G:GetRealAngles())
-				self:SetRealPos(npos)
-			else
-				self:SetRealPos(pos)
-			end
-		else
-			if GH.DebugOverride and !IsValid(self) then error("Tried to use a NULL entity!",2) end
-			if MapRepeat then
-				local cell,npos = MapRepeat.PosToCell(pos)
-				if !(self.Cells and cell == self.Cells[1]) then
-					MapRepeat.SetCell(self,cell)
-				end
-				self:SetRealPos(npos)
-			else
-				self:SetRealPos(pos)
-			end
-		end
-	elseif MapRepeat and !nomr then
-		local cell,npos = MapRepeat.PosToCell(pos)
-		self:SetRealPos(npos)
+		if not GH.SHIPS or not next(GH.SHIPS) then return end
+		ship = ent.InShip or (not occupantsOnly and ent.MyShip)
+		local data = ship and GH.SHIPS[ship]
+		ghost = data and data.MainGhost
 	else
-		self:SetRealPos(pos)
+		local data = GH.SHIPCONTENTS and GH.SHIPCONTENTS[ent]
+		if data then ship, ghost = data.S, data.G end
+	end
+	if ship and ship ~= ent and IsValid(ship) and IsValid(ghost) then return ship, ghost end
+end
+
+-- Each client hull record links the hidden panel directly to its original.
+local function originalPanel(ent)
+	local data = CLIENT and GH.GHOSTHULLS and GH.GHOSTHULLS[ent]
+	if data and IsValid(data.G) then return data.G end
+end
+
+local function cellOf(ent)
+	if not MapRepeat or (MapRepeat.PosWrap or 0) > 0 then return end
+	if SERVER then
+		if ent.Cells and #ent.Cells == 1 then return ent.Cells[1] end
+	else
+		local cell = MapRepeat.CelledEnts[ent]
+		if type(cell) == "string" then return cell end
 	end
 end
 
-------------------------------------------------------------------------------------------
--- Name: GetAngles
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-ENT.GetAngles = function(self)
-	if GH.DebugOverride and !IsValid(self) then error("Tried to use a NULL entity!",2) end
-	self.UsedFakeAng = true
-	if self.FakeAngTime == CurTime() then return self.FakeAng end
-    if SERVER and (IsValid(self.InShip or self.MyShip) and GH.SHIPS[self.InShip or self.MyShip]) or
-       CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self]) then
-        if self:IsWeapon() then
-            return self:GetRealPos()
-        else
-            local data = SERVER and (GH.SHIPS[self.InShip or self.MyShip]) or
-                         CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self])
-            local s,g = (self.InShip or self.MyShip or data.S), (data.MainGhost or data.G)
-			if (IsValid(s) && IsValid(g)) then
-				local pos,ang = WorldToLocal(self.RealPos or self:GetRealPos(),self.RealAng or self:GetRealAngles(),g.RealPos or g:GetRealPos(),g.RealAng or g:GetRealAngles())
-				pos,ang = LocalToWorld(pos,ang,s:GetPos(),s:GetAngles())
-				self.FakeAng = ang
-				self.FakeAngTime = CurTime()
-				return ang or self:GetRealAngles()
-			else
-				return self:GetRealAngles()
-			end
-        end
-    else
-        return self:GetRealAngles()
-    end
-end
-
-
-------------------------------------------------------------------------------------------
--- Name: GetVelocity
--- Desc: Currently disabled...
-------------------------------------------------------------------------------------------
-/*
-ENT.GetVelocity = function(self)
-	self.UsedFakeVel = true
-	if self.FakeVelTime == CurTime() then return self.FakeVel end
-    if SERVER and (IsValid(self.InShip or self.MyShip) and GH.SHIPS[self.InShip or self.MyShip]) or
-       CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self]) then
-		local data = SERVER and (GH.SHIPS[self.InShip or self.MyShip]) or
-					 CLIENT and (GH.SHIPCONTENTS[self] or GH.GHOSTHULLS[self])
-		local s,g = (self.InShip or self.MyShip or data.S), (data.MainGhost or data.G)
-		if (IsValid(s) && IsValid(g)) then
-			local vel = WorldToLocal(self:GetRealVelocity(),Angle(0,0,0),vector_origin,g.RealAng or g:GetRealAngles())
-			vel = LocalToWorld(vel,Angle(0,0,0),vector_origin,s:GetAngles())
-			self.FakeVel = vel
-			self.FakeVelTime = CurTime()
-			return vel or self:GetRealVelocity()
-		else
-			return self:GetRealVelocity()
-		end
-    else
-        return self:GetRealVelocity()
-    end
-end*/
-
-------------------------------------------------------------------------------------------
--- Name: FindInSphere
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-if !ents.RealFindInSphere then
-	ents.RealFindInSphere = ents.FindInSphere
-end
-ents.FindInSphere = function(vec,rad)
-	local out = {}
-	for _,e in pairs(ents.GetAll()) do
-		if IsValid(e) and e:GetPos():Distance(vec) <= tonumber(rad) and !e.SLIsGhost then
-			out[#out+1] = e
-			--print(table.ToString(out,"test",1))
-		end
+local function visiblePos(ent, unwrapped)
+	local panel = originalPanel(ent)
+	if panel then return visiblePos(panel, unwrapped) end
+	local ship, ghost = GH.HullFrame(ent)
+	if ship then
+		if ent:IsWeapon() then return ent:GetRealPos() end
+		local offset = ghost:RealWorldToLocal(ent:GetRealPos())
+		local pos = LocalToWorld(offset, angle_zero, visiblePos(ship, unwrapped), ship:GetAngles())
+		return pos
 	end
-	return out
+	local cell = not unwrapped and cellOf(ent)
+	if cell then return MapRepeat.CellToPos(ent:GetRealPos(), cell) end
+	return ent:GetRealPos()
 end
 
-
-if !ENT.RealWorldToLocal then
-	ENT.RealWorldToLocal = ENT.WorldToLocal
+function GH.GetUnwrappedPos(ent)
+	return visiblePos(ent, true)
 end
+
+function ENT:GetPos()
+	return visiblePos(self, false)
+end
+
+ENT.SetRealPos = ENT.SetRealPos or ENT.SetPos
+function ENT:SetPos(pos, ...)
+	local ship, ghost = GH.HullFrame(self)
+	if ship and not self:IsWeapon() and not self.MyShip then
+		local offset = WorldToLocal(pos, angle_zero, ship:GetPos(), ship:GetAngles())
+		pos = ghost:RealLocalToWorld(offset)
+	elseif MapRepeat and (MapRepeat.PosWrap or 0) <= 0 then
+		local cell
+		cell, pos = MapRepeat.PosToCell(Vector(pos.x, pos.y, pos.z))
+		if SERVER and not (self.Cells and self.Cells[1] == cell) then MapRepeat.SetCell(self, cell) end
+	end
+	-- Preserve the engine's touch_triggers argument, including explicit false.
+	return self:SetRealPos(pos, ...)
+end
+
+function ENT:GetAngles()
+	local panel = originalPanel(self)
+	if panel then return panel:GetAngles() end
+	local ship, ghost = GH.HullFrame(self)
+	if not ship or self:IsWeapon() then return self:GetRealAngles() end
+	local offset = ghost:RealWorldToLocalAngles(self:GetRealAngles())
+	local _, angles = LocalToWorld(vector_origin, offset, vector_origin, ship:GetAngles())
+	return angles
+end
+
+-- Use the engine's own conversions for ordinary entities. Only hull contents
+-- and entities in a repeated cell need a different coordinate frame.
+local function transformed(ent)
+	return originalPanel(ent) or GH.HullFrame(ent)
+end
+
+ENT.RealWorldToLocal = ENT.RealWorldToLocal or ENT.WorldToLocal
 function ENT:WorldToLocal(pos)
-	local out,_ = WorldToLocal(pos,Angle(0,0,0),self:GetPos(),self:GetAngles())
-	return out
-end
-if !ENT.RealWorldToLocalAngles then
-	ENT.RealWorldToLocalAngles = ENT.WorldToLocalAngles
-end
-function ENT:WorldToLocalAngles(ang)
-	local _,out = WorldToLocal(vector_origin,ang,self:GetPos(),self:GetAngles())
+	if not transformed(self) and not cellOf(self) then return self:RealWorldToLocal(pos) end
+	local out = WorldToLocal(pos, angle_zero, self:GetPos(), self:GetAngles())
 	return out
 end
 
-if !ENT.RealLocalToWorld then
-	ENT.RealLocalToWorld = ENT.LocalToWorld
-end
-function ENT:LocalToWorld(pos)
-	local out,_ = LocalToWorld(pos,Angle(0,0,0),self:GetPos(),self:GetAngles())
+ENT.RealWorldToLocalAngles = ENT.RealWorldToLocalAngles or ENT.WorldToLocalAngles
+function ENT:WorldToLocalAngles(ang)
+	if not transformed(self) then return self:RealWorldToLocalAngles(ang) end
+	local _, out = WorldToLocal(vector_origin, ang, vector_origin, self:GetAngles())
 	return out
 end
-if !ENT.RealLocalToWorldAngles then
-	ENT.RealLocalToWorldAngles = ENT.LocalToWorldAngles
+
+ENT.RealLocalToWorld = ENT.RealLocalToWorld or ENT.LocalToWorld
+function ENT:LocalToWorld(pos)
+	if not transformed(self) and not cellOf(self) then return self:RealLocalToWorld(pos) end
+	local out = LocalToWorld(pos, angle_zero, self:GetPos(), self:GetAngles())
+	return out
 end
+
+ENT.RealLocalToWorldAngles = ENT.RealLocalToWorldAngles or ENT.LocalToWorldAngles
 function ENT:LocalToWorldAngles(ang)
-	local _,out = LocalToWorld(vector_origin,ang,self:GetPos(),self:GetAngles())
+	if not transformed(self) then return self:RealLocalToWorldAngles(ang) end
+	local _, out = LocalToWorld(vector_origin, ang, vector_origin, self:GetAngles())
+	return out
+end
+
+-- Query the physical world once, then test just the occupants' virtual
+-- bounding boxes. Checking the origin alone misses the ends of long props.
+local function addOccupants(out, contents, center, radius)
+	for ent in pairs(contents) do
+		if IsValid(ent) and not ent.SLIsGhost and
+			util.IsBoxIntersectingSphere(ent:OBBMins(), ent:OBBMaxs(), ent:WorldToLocal(center), radius) then
+			out[#out + 1] = ent
+		end
+	end
+end
+
+ents.RealFindInSphere = ents.RealFindInSphere or ents.FindInSphere
+function ents.FindInSphere(center, radius)
+	local active = SERVER and GH.SHIPS and next(GH.SHIPS)
+		or CLIENT and ((GH.SHIPCONTENTS and next(GH.SHIPCONTENTS)) or (GH.GHOSTHULLS and next(GH.GHOSTHULLS)))
+	if not active and not MapRepeat then return ents.RealFindInSphere(center, radius) end
+
+	local cell, origin = nil, center
+	if MapRepeat then cell, origin = MapRepeat.PosToCell(Vector(center.x, center.y, center.z)) end
+	local out = {}
+	for _, ent in ipairs(ents.RealFindInSphere(origin, radius)) do
+		if not ent.SLIsGhost and not GH.HasHullCollision(ent) and (not cell or MapRepeat.InCell(ent, cell)) then
+			out[#out + 1] = ent
+		end
+	end
+	if SERVER then
+		for _, data in pairs(GH.SHIPS) do addOccupants(out, data.Contents, center, radius) end
+	else
+		addOccupants(out, GH.SHIPCONTENTS, center, radius)
+	end
 	return out
 end

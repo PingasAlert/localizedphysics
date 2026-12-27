@@ -1,52 +1,74 @@
---player_rotate effect, used to transform things with multiple bones (orginally was for players, hence the name)
+-- Render in the hidden room's frame so animated bones keep their relative
+-- transforms. The physical entities themselves never move during drawing.
 function EFFECT:Init(ed)
-    self.Ent = ed:GetEntity()
-    self.Binding = GravHull.SHIPCONTENTS[self.Ent]
+	self.Ent = ed:GetEntity()
+	self.Binding = GravHull.SHIPCONTENTS[self.Ent]
+	if self.Binding then self.Binding.effect = self end
 end
-function EFFECT:Render()
-    local ent = self.Ent
-local data = GravHull.SHIPCONTENTS[ent]
-if !data or data ~= self.Binding or !IsValid(ent) or !IsValid(data.S) or !IsValid(data.G) then return false end
-       local lpos,lang = WorldToLocal(EyePos(),RenderAngles(),data.S:GetPos(),data.S:GetAngles())
-       cam.Start3D(LocalToWorld(lpos,lang,data.G.RealPos or data.G:GetRealPos(),data.G.RealAng or data.G:GetRealAngles()))
 
-	local col = (ent.OldColor or ent:GetColor())
-        local r,g,b,a = col.r, col.g, col.b, col.a
-        render.SetColorModulation(r/255,g/255,b/255)
-        render.SetBlend(a/255)
-        
-           self.DrawAgainInWater = true
-           local lc = render.GetLightColor(ent:GetPos(true))
-           render.SuppressEngineLighting(true)
-           render.ResetModelLighting(lc.x*1.2-0.2,lc.y*1.2-0.2,lc.z*1.2-0.2)
-           ent:SetupBones()
-           ent:DrawModel()
-           render.SuppressEngineLighting(false)
-        
-        if ent:IsPlayer() and IsValid(ent:GetActiveWeapon()) then 
-            ent:GetActiveWeapon():DrawModel() 
-        end
-        for k,v in pairs(player.GetAll()) do
-            if v:GetVehicle() == ent then
-                v:DrawModel()
-            end
-        end
-    cam.End3D()
+local function active(self)
+	local data = self.Binding
+	return data and data.effect == self and IsValid(self.Ent)
+		and GravHull.SHIPCONTENTS[self.Ent] == data and IsValid(data.S) and IsValid(data.G)
 end
+
+local function drawModel(ent, r, g, b, alpha)
+	if ent == LocalPlayer() and not ent:ShouldDrawLocalPlayer() then return end
+	local color = ent:GetColor()
+	render.SetColorModulation(r * color.r / 255, g * color.g / 255, b * color.b / 255)
+	render.SetBlend(alpha * color.a / 255)
+	ent:SetupBones()
+	ent:DrawModel()
+	return true
+end
+
+local function drawContents(ent, data, r, g, b, alpha)
+	if not drawModel(ent, r, g, b, alpha) then return end
+	if IsValid(data.weapon) and ent:GetActiveWeapon() == data.weapon then
+		drawModel(data.weapon, r, g, b, alpha)
+	end
+	if IsValid(data.driver) and ent:GetDriver() == data.driver then
+		drawModel(data.driver, r, g, b, alpha)
+	end
+end
+
+function EFFECT:Render()
+	local ent, data = self.Ent, self.Binding
+	if not active(self) or not data.hidden[ent] then return end
+	if ent:IsPlayer() and not ent:Alive() then
+		GravHull.RestoreDrawing(data)
+		return
+	end
+	local offset, rotation = WorldToLocal(EyePos(), RenderAngles(),
+		GravHull.GetUnwrappedPos(data.S), data.S:GetAngles())
+	local r, g, b = render.GetColorModulation()
+	local alpha = render.GetBlend()
+	cam.Start3D(LocalToWorld(offset, rotation, data.G:GetRealPos(), data.G:GetRealAngles()))
+	local ok, err = pcall(drawContents, ent, data, r, g, b, alpha)
+	cam.End3D()
+	render.SetBlend(alpha)
+	render.SetColorModulation(r, g, b)
+	if not ok then
+		GravHull.RestoreDrawing(data)
+		ErrorNoHalt("Gravity Hull draw: " .. tostring(err) .. "\n")
+	end
+end
+
 function EFFECT:Think()
-    if !IsValid(self.Ent) then return false end
-    local ent = self.Ent
-    local data = GravHull.SHIPCONTENTS[ent]
-    if !(data && data == self.Binding && IsValid(data.S) && IsValid(data.G)) then
-        if ent.OldBonePos then 
-            ent.BuildBonePositions = ent.OldBonePos 
-            ent.OldBonePos = nil
-        end
-        return false 
-    end
-    if ent:IsPlayer() && !ent:Alive() then return false end
-    local pos = WorldToLocal(ent:GetRealPos(),Angle(0,0,0),data.G:GetRealPos(),data.G:GetRealAngles())
-    pos = LocalToWorld(pos,Angle(0,0,0),data.S:GetPos(true),data.S:GetAngles())
-    self:SetRenderBoundsWS(pos-(ent:OBBMaxs()-ent:OBBMins()),pos+(ent:OBBMaxs()-ent:OBBMins()))
-    return true
+	if not active(self) then
+		if self.Binding and self.Binding.effect == self then GravHull.RestoreDrawing(self.Binding) end
+		return false
+	end
+	local ent = self.Ent
+	local data = self.Binding
+	if ent:IsPlayer() and not ent:Alive() then
+		GravHull.RestoreDrawing(data)
+		return true
+	end
+	local pos = WorldToLocal(ent:GetRealPos(), angle_zero, data.G:GetRealPos(), data.G:GetRealAngles())
+	pos = LocalToWorld(pos, angle_zero, GravHull.GetUnwrappedPos(data.S), data.S:GetAngles())
+	local radius = ent:BoundingRadius()
+	local extent = Vector(radius, radius, radius)
+	self:SetRenderBoundsWS(pos - extent, pos + extent)
+	return true
 end

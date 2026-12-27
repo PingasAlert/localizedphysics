@@ -18,16 +18,21 @@ if mode=="invalid" then vals[1]=0 end
 index=1
 net={Start=function(n) msgs[#msgs+1]=n current=n end,Receive=function(n,fn) nets[n]=fn end,Send=nop,SendToServer=nop,Broadcast=nop,WriteInt=nop,WriteString=nop,WriteBool=nop,WriteFloat=nop, ReadFloat=function() index=index+1 return vals[index-1] end}
 timer={Simple=function(_,fn) delay[#delay+1]=fn end}
+local lastTrace
 local function raw(tr)
- return {Entity=chosen,HitPos=Vector(tr.endpos.x),StartPos=tr.start}
+ lastTrace=tr
+ local output=tr.output or {}
+ output.Entity,output.HitPos,output.StartPos=chosen,Vector(tr.endpos.x),tr.start
+ return output
 end
-local function hull() end
-file={Find=function() return {'sh_collision.lua','sh_playeroverrides.lua'} end}
+local function hull(tr) return raw(tr) end
+file={Find=function() return {'sh_collision.lua','sh_entityoverrides.lua','sh_playeroverrides.lua'} end}
 local entity={IsWorld=function() return false end,IsMarkedForDeletion=function() return false end,
+ GetClass=function(self) return "object"..self.id end,GetMoveType=function() return 6 end,
  GetCustomCollisionCheck=function(self) return self.enabled end,SetCustomCollisionCheck=function(self,want) self.enabled=want end,
  CollisionRulesChanged=function(self) self.changed=(self.changed or 0)+1 end,EntIndex=function(self) return self.id end}
 function IsValid(e) return type(e)=="table" and not e.invalid end
-function IsEntity(e) return type(e)=="table" end
+function IsEntity(e) return type(e)=="table" and e.id~=nil end
 byID={}
 local function ent(id)
  local e=setmetatable({id=id},{__index=entity})
@@ -40,7 +45,7 @@ function CreateConVar() end
 function CurTime() return 1 end
 game={CleanUpMap=nop}
 concommand={Add=nop}
-util={TraceLine=raw,TraceHull=hull,AddNetworkString=nop}
+util={TraceLine=raw,TraceHull=hull,TraceEntity=raw,AddNetworkString=nop}
 ents={GetAll=function() return {} end, FindByClass=function() return info and {info} or {} end}
 function include(path) return dofile(path) end
 function WorldToLocal(pt,ang,origin,rot) return Vector(pt.x-origin.x) end
@@ -96,7 +101,34 @@ if mode~='active' then
 else
  assert(MapRepeat and MapRepeat.Sync.left==-13824)
  assert(util.TraceLine==core)
+ ents.GetAll=function() error("trace enumerated the whole map") end
  assert(trace(27750)==27750)
+ local cell="1 0 0"
+ MapRepeat.Cells[cell]=MapRepeat.Cells[cell] or {}
+ MapRepeat.Cells[cell][h],MapRepeat.Cells[cell][g]=true,true
+ h.Cells,g.Cells={cell},{cell}
+ local query={start=Vector(27650),endpos=Vector(27700),mask=41,collisiongroup=4,output={}}
+ for _,run in ipairs({util.TraceLine,util.TraceHull,util.TraceEntity}) do
+  query.filter,query.whitelist=nil,nil
+  local result=run(query,g)
+  assert(result==query.output and result.StartPos.x==27650 and result.HitPos.x==27700)
+  assert(lastTrace.mask==41 and lastTrace.collisiongroup==4)
+  assert(lastTrace.filter(h) and lastTrace.filter(g) and not lastTrace.filter(other))
+  query.filter=h
+  run(query,g)
+  assert(not lastTrace.filter(h) and lastTrace.filter(g))
+  query.filter={h}
+  run(query,g)
+  assert(not lastTrace.filter(h) and lastTrace.filter(g))
+  query.filter,query.whitelist={h:GetClass()},true
+  run(query,g)
+  assert(lastTrace.filter(h) and not lastTrace.filter(g))
+  query.filter,query.whitelist=function(e) return e==g end,nil
+  run(query,g)
+  assert(not lastTrace.filter(h) and lastTrace.filter(g))
+  assert(query.start.x==27650 and query.endpos.x==27700)
+ end
+ h.Cells={"0 0 0"}
  if SERVER then
   assert(MapRepeat.InCell(h,"0 0 0"))
   br:StartTouch(p);br:StartTouch(p);assert(#delay==1)

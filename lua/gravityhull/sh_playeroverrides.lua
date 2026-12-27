@@ -39,204 +39,92 @@ if !PLY.RealShootPos then
 end
 if !PLY.RealAimVector then
 	PLY.RealAimVector = PLY.GetAimVector
-end/*
-if !PLY.RealAimVector then
-	PLY.RealAimVector = PLY.GetAimVector
-end*/
+end
 
 ------------------------------------------------------------------------------------------
 -- Name: util.TraceLine
 -- Desc: Translate a physical hit on a hull occupant back to ship space.
 ------------------------------------------------------------------------------------------
 
-util.TraceLine = function(tab)
+function util.TraceLine(tab)
+	local active = SERVER and GH.SHIPS or GH.SHIPCONTENTS
+	if not MapRepeat and not (active and next(active)) then return GH.TraceLine(tab) end
 	local trace = MapRepeat and MapRepeat.TraceLine or GH.TraceLine
-	local tr,cell = trace(tab)
+	local tr, cell = trace(tab)
 	if not tr then return end
-	local ship,ghost
-	if IsValid(tr.Entity) then
-		if CLIENT then
-			local data = GH.SHIPCONTENTS and GH.SHIPCONTENTS[tr.Entity]
-			if data then ship,ghost = data.S,data.G end
-		elseif GH.SHIPS and tr.Entity.InShip then
-			ship = tr.Entity.InShip
-			local data = GH.SHIPS[ship]
-			if data then ghost = data.MainGhost end
-		end
-	end
-	if IsValid(ship) and IsValid(ghost) then
+	local ship, ghost
+	if IsValid(tr.Entity) then ship, ghost = GH.HullFrame(tr.Entity, true) end
+	if ship then
 		-- The ghost's public GetPos is already virtual. Start in physical
 		-- coordinates and let the ship supply the destination cell once.
-		local pos = WorldToLocal(tr.HitPos,angle_zero,ghost.RealPos or ghost:GetRealPos(),ghost.RealAng or ghost:GetRealAngles())
-		tr.HitPos = LocalToWorld(pos,angle_zero,ship:GetPos(),ship:GetAngles())
+		local pos = WorldToLocal(tr.HitPos, angle_zero, ghost:GetRealPos(), ghost:GetRealAngles())
+		tr.HitPos = LocalToWorld(pos, angle_zero, ship:GetPos(), ship:GetAngles())
 	elseif cell then
-		tr.HitPos = MapRepeat.CellToPos(tr.HitPos,cell)
+		tr.HitPos = MapRepeat.CellToPos(tr.HitPos, cell)
 	end
 	return tr
 end
 
-------------------------------------------------------------------------------------------
--- Name: util.GetPlayerTrace
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-util.GetPlayerTrace = function(ply,dir,real)
-	if (real) then return util.RealPlayerTrace(ply,dir) end
-	local data
-	if CLIENT then data = GH.SHIPCONTENTS[ply] else data = GH.SHIPS[ply.InShip] end
-	if (data and !real) then
-		local dataG = data.G or data.MainGhost
-		local dataS = data.S or ply.InShip
-		local aimvec = dir or ply:RealAimVector()
-		if !(IsValid(dataG) and IsValid(dataS)) then return util.RealPlayerTrace(ply,dir) end
-		local posin,_p = WorldToLocal(ply:RealShootPos(),Angle(0,0,0),dataG.RealPos or dataG:GetRealPos(),dataG.RealAng or dataG:GetRealAngles())
-		local nrmin,_n = WorldToLocal(aimvec+(dataG.RealPos or dataG:GetRealPos()),Angle(0,0,0),dataG.RealPos or dataG:GetRealPos(),dataG.RealAng or dataG:GetRealAngles())
-		local pos,_p = LocalToWorld(posin,_p,dataS.RealPos or dataS:GetRealPos(),dataS.RealAng or dataS:GetRealAngles())
-		local nrm,_n = LocalToWorld(nrmin,_n,vector_origin,dataS.RealAng or dataS:GetRealAngles())
-		local filt = {ply}
-		local trace = { start = pos, endpos = pos + (nrm*16834), filter = filt }/*
-		local tr = util.RealTraceLine(trace)
-		if CLIENT then
-			if IsValid(tr.Entity) and GH.GHOSTHULLS[tr.Entity] then
-				return util.RealPlayerTrace( ply, aimvec )
-			end
-		else
-			if IsValid(tr.Entity) and GH.HULLS[tr.Entity] then
-				return util.RealPlayerTrace( ply, aimvec )
-			end
-		end*/
-		return trace
-	elseif MapRepeat then
-		local nrm = dir or ply:GetAimVector()
-		return { start = ply:GetShootPos(), endpos = ply:GetShootPos() + (nrm*16384), filter = {ply} }
-	else
-		local trace = util.RealPlayerTrace(ply,dir)
-		/*
-		if MapRepeat then
-			for _,e in pairs(ents.GetAll()) do
-				if e:GetMoveType() != MOVETYPE_NONE then
-					if (SERVER and !MapRepeat.SameCell(ply,e)) or 
-					   (CLIENT and !(MapRepeat.Cells[ply.CellStr or "0 0 0"] and (MapRepeat.Cells[ply.CellStr or "0 0 0"][e] or MapRepeat.Cells[ply.CellStr or "0 0 0"][e:EntIndex()]))) then
-						if type(trace.filter) != 'table' then trace.filter = {trace.filter} end
-						trace.filter[#trace.filter+1] = e
-					end
-				end
-			end
-		end*/
-		return trace
-	end
+local function direction(aim, ship, ghost)
+	local offset = WorldToLocal(aim, angle_zero, vector_origin, ghost:GetRealAngles())
+	local result = LocalToWorld(offset, angle_zero, vector_origin, ship:GetAngles())
+	return result
 end
 
-------------------------------------------------------------------------------------------
--- Name: GetEyeTraceNoCursor
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-function PLY:GetEyeTraceNoCursor()
-	return self:GetEyeTrace(true)
-end
-
-------------------------------------------------------------------------------------------
--- Name: GetEyeTrace
--- Desc: Override the function.
-------------------------------------------------------------------------------------------
-function PLY:GetEyeTrace(hax,real)
-	if ( self.LastPlayerTrace == CurTime() && self.LastTraceWasReal == real && self.LastTraceWasHax == hax) then
-		return self.PlayerTrace
-	end
-	
-	local data
-	if CLIENT then data = GH.SHIPCONTENTS[self] else data = GH.SHIPS[self.InShip] end
-	local aimvec = (hax and self:RealAimVector() or self:RealAimVector())
-	local filt = {self}
-	if CLIENT then 
-		for gh,_ in pairs(GH.GHOSTHULLS) do
-			filt[#filt+1] = gh
-		end
-	else
-		for _,sh in pairs(GH.HULLS) do
-			if IsValid(sh.Ghost) then
-				filt[#filt+1] = sh.Ghost
-			end
-		end
-		if MapRepeat and !data then
-			for _,e in pairs(ents.GetAll()) do
-				if !MapRepeat.SameCell(self,e) then
-					filt[#filt+1] = e
-				end
-			end
-		end
-	end
-	if (data and !real) then
-		local dataG = data.G or data.MainGhost
-		local dataS = data.S or self.InShip
-		if !(IsValid(dataG) && IsValid(dataS)) then
-			self.PlayerTrace = util.TraceLine{ start = self:RealShootPos(), endpos = self:RealShootPos()+(aimvec*16834), filter = filt}
-			return self.PlayerTrace
-		end
-		local posin,_p = WorldToLocal(self:RealShootPos(),Angle(0,0,0),dataG.RealPos or dataG:GetRealPos(),dataG.RealAng or dataG:GetRealAngles())
-		local nrmin,_n = WorldToLocal(aimvec+(dataG.RealPos or dataG:GetRealPos()),Angle(0,0,0),dataG.RealPos or dataG:GetRealPos(),dataG.RealAng or dataG:GetRealAngles())
-		local pos,_p = LocalToWorld(posin,_p,dataS.RealPos or dataS:GetRealPos(),dataS.RealAng or dataS:GetRealAngles())
-		local nrm,_n = LocalToWorld(nrmin,_n,vector_origin,dataS.RealAng or dataS:GetRealAngles())
-		self.PlayerTrace = util.TraceLine{ start = pos, endpos = pos + (nrm*16834), filter = filt }
-	else
-		aimvec = (hax and self:GetAimVector() or self:GetAimVector())
-		self.PlayerTrace = util.TraceLine{ start = self:GetShootPos(), endpos = self:GetShootPos()+(aimvec*16834), filter = filt}
-	end
-	self.LastPlayerTrace = CurTime()
-	self.LastTraceWasReal = real
-	self.LastTraceWasHax = hax
-	
-	return self.PlayerTrace
+function PLY:GetAimVector()
+	local ship, ghost = GH.HullFrame(self)
+	if not ship then return self:RealAimVector() end
+	return direction(self:RealAimVector(), ship, ghost)
 end
 
 function PLY:GetShootPos()
-	local data
-	if CLIENT then data = GH.SHIPCONTENTS[self] else data = GH.SHIPS[self.InShip] end
-	if data then
-		local dataG = data.G or data.MainGhost
-		local dataS = data.S or self.InShip
-		if !(IsValid(dataG) && IsValid(dataS)) then
-			return self:RealShootPos()
+	local ship, ghost = GH.HullFrame(self)
+	if ship then return ship:LocalToWorld(ghost:RealWorldToLocal(self:RealShootPos())) end
+	if MapRepeat and (MapRepeat.PosWrap or 0) <= 0 then
+		if SERVER and self.Cells and #self.Cells == 1 then
+			return MapRepeat.CellToPos(self:RealShootPos(), self.Cells[1])
+		elseif CLIENT and type(MapRepeat.CelledEnts[self]) == "string" then
+			return MapRepeat.CellToPos(self:RealShootPos(), MapRepeat.CelledEnts[self])
 		end
-		local posin,_p = WorldToLocal(self:RealShootPos(),Angle(0,0,0),dataG.RealPos or dataG:GetRealPos(),dataG.RealAng or dataG:GetRealAngles())
-		local pos,_p = LocalToWorld(posin,_p,dataS.RealPos or dataS:GetRealPos(),dataS.RealAng or dataS:GetRealAngles())
-		return pos or self:RealShootPos()
-    elseif SERVER and MapRepeat and self.Cells and #self.Cells == 1 then
-		return MapRepeat.CellToPos(self:RealShootPos(),self.Cells[1])
-	elseif CLIENT and MapRepeat and type(MapRepeat.CelledEnts[self]) == 'string' then
-		return MapRepeat.CellToPos(self:RealShootPos(),MapRepeat.CelledEnts[self])
-	else
-		return self:RealShootPos()
 	end
+	return self:RealShootPos()
 end
-function PLY:GetAimVector()
-	local data
-	if CLIENT then data = GH.SHIPCONTENTS[self] else data = GH.SHIPS[self.InShip] end
-	if data then
-		local dataG = data.G or data.MainGhost
-		local dataS = data.S or self.InShip
-		if !(IsValid(dataG) && IsValid(dataS)) then
-			return self:RealAimVector()
-		end
-		local posin,_p = WorldToLocal(self:RealAimVector(),Angle(0,0,0),vector_origin,dataG.RealAng or dataG:GetRealAngles())
-		local pos,_p = LocalToWorld(posin,_p,vector_origin,dataS.RealAng or dataS:GetRealAngles())
-		return pos or self:RealAimVector()
-	else
-		return self:RealAimVector()
+
+-- The stock helper supplies the trace length, filter and optional direction.
+-- GetAimVector already returns a visible direction. Only move the eye origin.
+function util.GetPlayerTrace(ply, ...)
+	local trace = util.RealPlayerTrace(ply, ...)
+	local ship, ghost = GH.HullFrame(ply)
+	if ship then
+		local delta = trace.endpos - trace.start
+		local eye = MapRepeat and SERVER and ply:RealEyePos() or trace.start
+		trace.start = ship:LocalToWorld(ghost:RealWorldToLocal(eye))
+		trace.endpos = trace.start + delta
+	elseif CLIENT and MapRepeat and type(MapRepeat.CelledEnts[ply]) == "string" then
+		local delta = trace.endpos - trace.start
+		trace.start = MapRepeat.CellToPos(trace.start, MapRepeat.CelledEnts[ply])
+		trace.endpos = trace.start + delta
 	end
-end/*
-function PLY:GetAimVector()
-	local data
-	if CLIENT then data = GH.SHIPCONTENTS[self] else data = GH.SHIPS[self.InShip] end
-	if data then
-		local dataG = data.G or data.MainGhost
-		local dataS = data.S or self.InShip
-		if !(IsValid(dataG) && IsValid(dataS)) then
-			return self:RealAimVector()
-		end
-		local posin,_p = WorldToLocal(self:RealAimVector(),Angle(0,0,0),vector_origin,dataG.RealAng or dataG:GetRealAngles())
-		local pos,_p = LocalToWorld(posin,_p,vector_origin,dataS.RealAng or dataS:GetRealAngles())
-		return pos or self:RealAimVector()
-	else
-		return self:RealAimVector()
-	end
-end*/
+	return trace
+end
+
+-- Leave the two independent engine caches in charge outside a hull. Inside,
+-- a moving room can change orientation during a frame. Filter only candidates
+-- touched by this ray, without enumerating all entities or hidden panels.
+local function eyeTrace(ply, dir)
+	local trace = util.GetPlayerTrace(ply, dir)
+	local copies = SERVER and GH.GHOSTS or GH.GHOSTHULLS
+	trace.filter = function(ent) return ent ~= ply and not copies[ent] end
+	return util.TraceLine(trace)
+end
+
+function PLY:GetEyeTrace()
+	if not GH.HullFrame(self) then return self:RealEyeTrace() end
+	return eyeTrace(self)
+end
+
+function PLY:GetEyeTraceNoCursor()
+	local ship, ghost = GH.HullFrame(self)
+	if not ship then return self:RealEyeTraceNoCursor() end
+	return eyeTrace(self, direction(self:EyeAngles():Forward(), ship, ghost))
+end

@@ -2,7 +2,6 @@
 util.AddNetworkString("sl_ship_object")
 util.AddNetworkString("sl_ship_explosion")
 util.AddNetworkString("sl_antiteleport_cl")
-util.AddNetworkString("sl_fake_tooltrace")
 --
 
 local GH = GravHull -- Custom GravHull hooks
@@ -64,28 +63,31 @@ end)
 ------------------------------------------------------------------------------------------
 concommand.Add("sl_antiteleport",function(p)
 	if not IsValid(p) or not p.AntiTeleportPos then return end
-	if (p:GetRealPos():Distance(p.AntiTeleportPos) > 3000) and !p:InVehicle() then
-		p:SetRealPos(p.AntiTeleportPos)
-		net.Start("sl_antiteleport_cl")
-		net.WriteVector(p.AntiTeleportPos)
-		net.Send(p)
-	else
-		p.AntiTeleportPos = nil
-	end
+	local pos, expires = p.AntiTeleportPos, p.GHTeleportUntil
+	p.AntiTeleportPos, p.GHTeleportUntil = nil, nil
+	if not expires or CurTime() > expires or not p:Alive() or p:InVehicle() then return end
+	if p:GetRealPos():Distance(pos) > 3000 then p:SetRealPos(pos) end
 end)
 ------------------------------------------------------------------------------------------
 -- Name: sl_external_use
 -- Desc: Sent by the client to use an object while inside a hull
 ------------------------------------------------------------------------------------------
 concommand.Add("sl_external_use",function(p)
-	if !(p.InShip and GH.SHIPS[p.InShip]) then return end
+	if not IsValid(p) or not p:Alive() or p:InVehicle() or not GH.SHIPS[p.InShip] then return end
 	local tr = p:GetEyeTrace()
-	if p:GetPos():Distance(tr.HitPos) < 140 && tr.Entity.InShip != p.InShip then
+	if tr and IsValid(tr.Entity) and p:GetPos():Distance(tr.HitPos) < 140 and tr.Entity.InShip ~= p.InShip then
 		local e = tr.Entity
 		if e:IsVehicle() then
-			local root = p.InShip
-			timer.Simple(0.2,function()
-				if IsValid(p) and p.InShip == root and GH.SHIPS[root] and IsValid(e) then p:EnterVehicle(e) end
+			local root, request = p.InShip, {}
+			local data = GH.SHIPS[root]
+			p.GHSeatRequest = request
+			timer.Simple(0.2, function()
+				if not IsValid(p) or p.GHSeatRequest ~= request then return end
+				p.GHSeatRequest = nil
+				if not p:Alive() or p:InVehicle() or p.InShip ~= root or data.Closing or GH.SHIPS[root] ~= data
+					or not IsValid(e) or not e:IsVehicle() or e.InShip == root or IsValid(e:GetDriver()) then return end
+				local aim = p:GetEyeTrace()
+				if aim and aim.Entity == e and p:GetPos():Distance(aim.HitPos) < 140 then p:EnterVehicle(e) end
 			end)
 		elseif e.Use then
 			e:Use(p,p,1,0)
@@ -96,44 +98,12 @@ concommand.Add("sl_external_use",function(p)
 	end
 end)
 ------------------------------------------------------------------------------------------
--- Name: SLToolFix
--- Desc: Stops tools on physghosts, then manually recreates it with a transformed trace
-------------------------------------------------------------------------------------------
-hook.Add("CanTool","SLToolFix",function(pl,tr,tm,nope)
-	if nope == "SLToolFix" then return end
-	local can = hook.Call("CanTool",GAMEMODE,pl,tr,tm,"SLToolFix")
-	if !can then return false end
-	if IsValid(tr.Entity) and tr.Entity.SLIsGhost and IsValid(tr.Entity.SLMyGhost) and IsValid(tr.Entity.SLMyGhost.InShip) then --hit a physghost that's in a ship
-		local tool = pl:GetActiveWeapon():GetToolObject()
-		local dofx = false
-		local ttr = GH.GetInteriorEyeTrace(tr.Entity.SLMyGhost.InShip, pl)
-		if hook.Call("CanTool",GAMEMODE,pl,ttr,tm,"SLToolFix") == false then return end
-		if !pl:KeyDownLast(IN_ATTACK) and pl:KeyDown(IN_ATTACK) then 
-			dofx = tool:LeftClick(ttr)
-		elseif !pl:KeyDownLast(IN_ATTACK2) and pl:KeyDown(IN_ATTACK2) then
-			dofx = tool:RightClick(ttr)
-		elseif !pl:KeyDownLast(IN_RELOAD) and pl:KeyDown(IN_RELOAD) then
-			dofx = tool:Reload(ttr)
-		end
-		if dofx then
-			net.Start("sl_fake_tooltrace")
-				net.WriteEntity(pl:GetActiveWeapon())
-				net.WriteEntity(tr.Entity)
-				net.WriteVector(tr.HitPos)
-				net.WriteVector(tr.HitNormal)
-				net.WriteInt(tr.PhysicsBone,16)
-			net.Send(pl)
-		end
-		return false --don't do the normal tool stuff
-	end
-end)
-------------------------------------------------------------------------------------------
 -- Name: AntiTeleport
 -- Desc: Start the AntiTeleport handshake
 ------------------------------------------------------------------------------------------
 function GH.AntiTeleport(p,ppos)
 	if !p:Alive() or p:InVehicle() then return end
-	p.AntiTeleportPos = ppos
+	p.AntiTeleportPos, p.GHTeleportUntil = ppos, CurTime() + 1
 	net.Start("sl_antiteleport_cl")
 	net.WriteVector(p.AntiTeleportPos)
 	net.Send(p)
@@ -155,14 +125,6 @@ function GH.Transition:rpg_missile() -- RPG's aiming is broken with hulls, overr
 		self:SetOwner(ply)
 	end
 end
-local function FixMass(p) -- Makes it feel like you're holding the ent
-	if p.HeldBone and p.OldMass and p:GetPhysicsObjectNum(p.HeldBone):IsValid() then
-		p:GetPhysicsObjectNum(p.HeldBone):SetMass(p.OldMass)
-		if IsValid(p.SLMyGhost) and p.SLMyGhost:GetPhysicsObjectNum(p.HeldBone):IsValid() then
-			p.SLMyGhost:GetPhysicsObjectNum(p.HeldBone):SetMass(p.OldMass)
-		end
-	end
-end
 NO_VEL = 1
 ------------------------------------------------------------------------------------------
 -- Name: ShipEat
@@ -180,21 +142,22 @@ function GH.ShipEat(e,p,nm)
 	local oldpos,oldang = p:GetRealPos(),p:GetRealAngles()
 	p.GHEntryPos, p.GHEntryAngles = oldpos, p:IsPlayer() and p:EyeAngles() or oldang
 	if p:IsPlayer() then
-		p.OldGravity = p:GetGravity()
+		GH.CancelPlayerMove(p)
+		p.GHGravityBefore = p:GetGravity()
 		-- A multiplier of zero selects the engine default instead of zero gravity.
 		p:SetGravity(data.Gravity == 0 and 0.0000001 or (data.Gravity or 100) / 100)
 	end
 	p.InShip = e
-	p.FakePosTime, p.FakeAngTime = nil, nil
 	data.Contents[p] = p
 	GH.SetHullCollision(p, e, false)
 	if nm != true then
 		if p:IsPlayer() then
-			if IsValid(p.Holding) then -- For things that you're holding with a physgun
-				FixMass(p.Holding) -- Make it feel like you're holding it
+			if IsValid(p.GHHolding) then -- For things that you're holding with a physgun
 				GH.PulseFreeze(p)
-				if p.Holding.SLIsGhost then
-					GH.ReleasePhysGhost(p.Holding.SLMyGhost,p.Holding)
+				if p.GHHolding.SLIsGhost then
+					local held = p.GHHolding
+					GH.EndHold(p, held)
+					if not held.Permanent then GH.ReleasePhysGhost(held.SLMyGhost, held) end
 				end
 			end
 			local ppos = g:RealLocalToWorld(e:RealWorldToLocal(p:GetRealPos()+p:OBBCenter()))
@@ -209,7 +172,6 @@ function GH.ShipEat(e,p,nm)
 			end
 			local pa = g:RealLocalToWorldAngles(e:RealWorldToLocalAngles(p:EyeAngles()))
 			p:SetEyeAngles(pa)
-			p.SLRollFix = true
 			if IsValid(p.RocketHax) then
 				GH.ROCKETHAX[p.RocketHax] = p
 				p.RocketHax:SetOwner(NULL) -- Disables rocket aiming
@@ -223,7 +185,7 @@ function GH.ShipEat(e,p,nm)
 			local pv,pp,pa = {},{},{}
 			for i=1,p:GetPhysicsObjectCount() do
 				local po = p:GetPhysicsObjectNum(i-1)
-				if po:IsValid() then
+				if IsValid(po) then
 					if nm == 1 then
 						pv[i] = g:RealLocalToWorld(e:RealWorldToLocal(po:GetVelocity()+e:GetRealPos()))-g:GetRealPos()
 					else
@@ -240,7 +202,7 @@ function GH.ShipEat(e,p,nm)
 			if p:GetPhysicsObjectCount() > 1 then
 				for i=1,p:GetPhysicsObjectCount() do
 					local po = p:GetPhysicsObjectNum(i-1)
-					if (po:IsValid()) then
+					if IsValid(po) and pp[i] then
 						po:SetPos(pp[i])
 						po:SetAngles(pa[i])
 					end
@@ -248,23 +210,22 @@ function GH.ShipEat(e,p,nm)
 			end
 			for i=1,p:GetPhysicsObjectCount() do
 				local po = p:GetPhysicsObjectNum(i-1)
-				if po:IsValid() then
+				if IsValid(po) and pv[i] then
 					po:SetVelocity(pv[i])
 				end
 			end
 			local pg = GH.PHYSGHOSTS[p]
-			if IsValid(p.HeldBy) && p.HeldBy.InShip != e then
-				FixMass(p)
+			if IsValid(p.GHHeldBy) && p.GHHeldBy.InShip != e then
 				GH.PhysGhost(e,p).Expire = CurTime()+0.5
-				GH.PulseFreeze(p.HeldBy)
-			elseif IsValid(pg) && IsValid(pg.HeldBy) && pg.HeldBy.InShip == e then
-				FixMass(pg)
-				GH.PulseFreeze(pg.HeldBy)
+				GH.PulseFreeze(p.GHHeldBy)
+			elseif IsValid(pg) && IsValid(pg.GHHeldBy) && pg.GHHeldBy.InShip == e then
+				GH.PulseFreeze(pg.GHHeldBy)
 				GH.ReleasePhysGhost(p,pg)
 			end
 		end
 	end
 	GH.ShipObject(p,true,false,e,g)
+	if p:IsVehicle() then GH.SyncDriver(p:GetDriver(), p) end
 	if GH.Transition[p:GetClass()] then GH.Transition[p:GetClass()](p,e,g,oldpos,oldang) end
 	hook.Call("EnterShip",nil,p,e,g,oldpos,oldang)
 	return true
@@ -273,32 +234,31 @@ end
 -- Name: ShipSpit
 -- Desc: Remove an entity from a ship.
 ------------------------------------------------------------------------------------------
-function GH.ShipSpit(e,p,nm,nog,nt)
+function GH.ShipSpit(e,p,nm,nog,nt,noTransfer)
 	local data = GH.SHIPS[e]
 	if not data or not IsValid(p) or p.InShip ~= e or p.SLIsGhost then return end
 	local g = data.MainGhost
 	if not IsValid(g) then return end
 	local oldpos,oldang = p:GetRealPos(),p:GetRealAngles()
 	if p:IsPlayer() then
-		if IsValid(p.Holding) then
-			FixMass(p.Holding)
-			if not data.Closing then GH.PulseFreeze(p) end
+		GH.RestorePlayer(p)
+		if IsValid(p.GHHolding) and p.GHHolding.SLIsGhost then GH.EndHold(p, p.GHHolding) end
+		-- The vehicle owns the driver's coordinates after entry. Moving the
+		-- driver separately would apply the same ship transform twice.
+		if nm ~= true and not p:InVehicle() then
+			local ppos,pang = WorldToLocal(p:GetRealPos()+p:OBBCenter(), p:EyeAngles(), g:GetRealPos(), g:GetRealAngles())
+			ppos,pang = LocalToWorld(ppos,pang,e:GetPos(),e:GetAngles())
+			ppos = GH.TraceLine{start = ppos, endpos = ppos+Vector(0,0,p:OBBMaxs().z)}.HitPos-Vector(0,0,p:OBBMaxs().z)
+			ppos = GH.TraceLine{start = ppos, endpos = ppos-p:OBBCenter()}.HitPos
+			p:SetRealPos(ppos)
+			if !nt then
+				GH.AntiTeleport(p,ppos)
+			end
+			local pvel = WorldToLocal(p:GetRealVelocity(),Angle(0,0,0),vector_origin,g:GetRealAngles())
+			pvel = LocalToWorld(pvel,Angle(0,0,0),vector_origin,e:GetAngles())
+			p:SetLocalVelocity(pvel+e:GetVelocity())
+			p:SetEyeAngles(pang)
 		end
-		if p.OldGravity ~= nil then p:SetGravity(p.OldGravity) end
-		p.OldGravity = nil
-		local ppos,pang = WorldToLocal(p:GetRealPos()+p:OBBCenter(), p:EyeAngles(), g:GetRealPos(), g:GetRealAngles())
-		ppos,pang = LocalToWorld(ppos,pang,e:GetPos(),e:GetAngles())
-		ppos = GH.TraceLine{start = ppos, endpos = ppos+Vector(0,0,p:OBBMaxs().z)}.HitPos-Vector(0,0,p:OBBMaxs().z)
-		ppos = GH.TraceLine{start = ppos, endpos = ppos-p:OBBCenter()}.HitPos
-		p:SetRealPos(ppos)
-		if !nt then
-			GH.AntiTeleport(p,ppos)
-		end
-		local pvel = WorldToLocal(p:GetRealVelocity(),Angle(0,0,0),vector_origin,g:GetRealAngles())
-		pvel = LocalToWorld(pvel,Angle(0,0,0),vector_origin,e:GetAngles())
-		p:SetLocalVelocity(pvel+e:GetVelocity())
-		p:SetEyeAngles(pang)
-		p.SLRollFix = true
 	elseif p:IsNPC() then
 		p:SetRealPos(e:RealLocalToWorld(g:RealWorldToLocal(p:GetRealPos()+p:OBBCenter()))-p:OBBCenter())
 	else
@@ -306,7 +266,7 @@ function GH.ShipSpit(e,p,nm,nog,nt)
 		local pv,pp,pa = {},{},{}
 		for i=1,p:GetPhysicsObjectCount() do
 			local po = p:GetPhysicsObjectNum(i-1)
-			if po:IsValid() then
+			if IsValid(po) then
 				pv[i] = e:RealLocalToWorld(g:RealWorldToLocal(po:GetVelocity()+g:GetRealPos()))-e:GetRealPos()
 				if (p:GetPhysicsObjectCount() > 1) then
 					pp[i], pa[i] = WorldToLocal(po:GetPos(),po:GetAngles(),g:GetRealPos(),g:GetRealAngles())
@@ -321,7 +281,7 @@ function GH.ShipSpit(e,p,nm,nog,nt)
 		if p:GetPhysicsObjectCount() > 1 then
 			for i=1,p:GetPhysicsObjectCount() do
 				local po = p:GetPhysicsObjectNum(i-1)
-				if (po:IsValid()) then
+				if IsValid(po) and pp[i] then
 					po:SetPos(pp[i])
 					po:SetAngles(pa[i])
 				end
@@ -329,21 +289,19 @@ function GH.ShipSpit(e,p,nm,nog,nt)
 		end
 		for i=1,p:GetPhysicsObjectCount() do
 			local po = p:GetPhysicsObjectNum(i-1)
-			if po:IsValid() then
+			if IsValid(po) and pv[i] then
 				po:SetVelocity(pv[i]+e:GetVelocity())
 			end
 		end
 		if !nog then
 			local pg = GH.PHYSGHOSTS[p]
-			if IsValid(p.HeldBy) && p.HeldBy.InShip == e then
-				FixMass(p)
+			if IsValid(p.GHHeldBy) && p.GHHeldBy.InShip == e then
 				p.InShip = nil
 				GH.SetHullCollision(p, nil)
 				GH.PhysGhost(e,p).Expire = CurTime()+0.5
-				GH.PulseFreeze(p.HeldBy)
-			elseif IsValid(pg) && IsValid(pg.HeldBy) && !pg.HeldBy.InShip then
-				FixMass(pg)
-				GH.PulseFreeze(pg.HeldBy)
+				GH.PulseFreeze(p.GHHeldBy)
+			elseif IsValid(pg) && IsValid(pg.GHHeldBy) && !pg.GHHeldBy.InShip then
+				GH.PulseFreeze(pg.GHHeldBy)
 				GH.ReleasePhysGhost(p,pg)
 			end
 		end
@@ -351,23 +309,25 @@ function GH.ShipSpit(e,p,nm,nog,nt)
 	data.Contents[p] = nil
 	p.InShip = nil
 	p.GHEntryPos, p.GHEntryAngles = nil, nil
-	p.FakePosTime, p.FakeAngTime = nil, nil
 	GH.SetHullCollision(p, nil)
 	-- A successful transfer replaces this removal in the same network queue.
 	-- A rejected transfer must still clear the old membership on every client.
 	GH.ShipObject(p,false,false)
-	if not data.Closing then
+	if not data.Closing and not noTransfer then
 		if IsValid(e.InShip) and GH.SHIPS[e.InShip] then
 			GH.ShipEat(e.InShip,p)
 		else
 			for ent,d in pairs(GH.SHIPS) do
 				if IsValid(ent) and not d.Closing and IsValid(d.MainGhost) then
-					if ent.SLLastFind then ent.SLLastFind[#ent.SLLastFind+1] = p end
-					if ent ~= e and GH.TryEat(ent,p,d) then break end
+					if ent ~= e then
+						ent.SLLastFind[#ent.SLLastFind+1] = p
+						if GH.TryEat(ent,p,d) then break end
+					end
 				end
 			end
 		end
 	end
+	if p:IsVehicle() then GH.SyncDriver(p:GetDriver(), p) end
 	if GH.Transition[p:GetClass()] then GH.Transition[p:GetClass()](p,g,e,oldpos,oldang) end
 	hook.Call("ExitShip",nil,p,e,g,oldpos,oldang)
 end
@@ -407,7 +367,9 @@ local function setupProxy(root, prop, proxy, source, destination, creating)
 	proxy:SetRenderMode(RENDERMODE_NONE)
 	proxy:DrawShadow(false)
 
-	for i = 0, prop:GetPhysicsObjectCount() - 1 do
+	proxy:SetMaxHealth(10000)
+	proxy:SetHealth(10000)
+	for i = 0, math.min(prop:GetPhysicsObjectCount(), proxy:GetPhysicsObjectCount()) - 1 do
 		local po, gp = prop:GetPhysicsObjectNum(i), proxy:GetPhysicsObjectNum(i)
 		if IsValid(po) and IsValid(gp) then
 			if prop:GetPhysicsObjectCount() > 1 then
@@ -416,7 +378,7 @@ local function setupProxy(root, prop, proxy, source, destination, creating)
 			end
 			gp:SetMass(po:GetMass())
 			gp:EnableGravity(false)
-			gp:EnableCollisions(true)
+			gp:EnableCollisions(po:IsCollisionEnabled() and not prop.InShip)
 			gp:EnableMotion(po:IsMoveable())
 		end
 	end
@@ -592,20 +554,45 @@ function GH.GetInteriorEyeTrace(e,p)
 	end
 	return util.TraceLine{start = strt, endpos = endp, filter = p}
 end
-hook.Add("SetupPlayerVisibility","SLShipVis",function(ply)
-xpcall(function()
-	if IsValid(ply.InShip) then
-		AddOriginToPVS(ply:GetPos())
+-- An invalid object should cost one update, not the rest of the server tick.
+-- Keep the count after the affected hull has gone and rate-limit console noise.
+GH.FailedUpdates = 0
+local function reportFailure(data, stage, err)
+	local stats = data or GH
+	GH.FailedUpdates = GH.FailedUpdates + 1
+	if data then data.FailedUpdates = (data.FailedUpdates or 0) + 1 end
+	stats.LastFailure = stage .. ": " .. tostring(err)
+	if not stats.NextReport or CurTime() >= stats.NextReport then
+		stats.NextReport = CurTime() + 5
+		ErrorNoHalt("Gravity Hull update " .. stats.LastFailure .. "\n")
 	end
-	for e,dat in pairs(GH.SHIPS) do
-		if IsValid(dat.MainGhost) then
-			AddOriginToPVS(dat.MainGhost:GetRealPos())
-		end
-		if IsValid(e) and e:WaterLevel() > 1 then
-			AddOriginToPVS(e:GetPos())
-		end
+end
+
+local function runUpdate(data, stage, fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then reportFailure(data, stage, err) end
+end
+
+local function extendVisibility(view, anchor, position, root, data)
+	if not IsValid(root) or not IsValid(data.MainGhost) then return end
+	-- TestPVS uses the entity's physical location. For an occupant, test
+	-- from the visible ship as well as checking the viewer's virtual position.
+	local visible = anchor:TestPVS(root)
+	if view.InShip ~= root and not visible
+		and position:DistToSqr(root:LocalToWorld(data.Center)) > (data.Radius + 512)^2 then return end
+	AddOriginToPVS(data.MainGhost:GetRealPos())
+	if not visible or anchor ~= view or root:WaterLevel() > 1 then AddOriginToPVS(root:GetPos()) end
+end
+
+hook.Add("SetupPlayerVisibility", "SLShipVis", function(ply, viewEntity)
+	if not next(GH.SHIPS) then return end
+	local view = IsValid(viewEntity) and viewEntity or ply
+	local anchor = IsValid(view.InShip) and view.InShip or view
+	local position = view:GetPos()
+	if anchor ~= view then AddOriginToPVS(position) end
+	for root, data in pairs(GH.SHIPS) do
+		runUpdate(data, "visibility", extendVisibility, view, anchor, position, root, data)
 	end
-end,ErrorNoHalt)
 end)
 --BULLET INFLICTOR FIXES
 hook.Add("EntityTakeDamage","SLInflictorFix",function(ent,dmg)
@@ -625,7 +612,7 @@ local ignore_in_contraption = kv_swap{
 function GH.ShouldEat(ent,p,data)
 	return !(!IsValid(p) or IsValid(p.InShip) or IsValid(p.MyShip) or data.Hull[p] or data.Welds[p] or p:IsWorld() or p.SLIsGhost or (data.LastTick and data.LastTick[p] == numticks) or p == GH.BulletGhost or
 			p:GetMoveType() == MOVETYPE_NONE or !p:GetPhysicsObject():IsValid() or p:GetPhysicsObject():IsAsleep() or !p:GetPhysicsObject():IsMoveable() or IsValid(p:GetParent()) or
-			(p:IsPlayer() and !p:Alive()))
+			(p:IsPlayer() and (not p:Alive() or p:InVehicle())))
 end
 ------------------------------------------------------------------------------------------
 -- Name: TryEat
@@ -666,7 +653,9 @@ end
 function GH.TrySpit(k,ent,p,data)
 	if IsValid(p) and p.InShip == ent and !p.SLIsGhost and p != GH.BulletGhost then
 		if p:IsPlayer() and !p:Alive() then
-			GH.ShipSpit(ent,p) --SPIT OUT ALL THE DEAD PEOPLE O.o
+			GH.ShipSpit(ent,p,nil,true,true,true)
+		elseif p:IsPlayer() and p:InVehicle() then
+			return
 		elseif !p:GetPhysicsObject():IsValid() or (!p:GetPhysicsObject():IsAsleep() and p:GetPhysicsObject():IsMoveable()) and p.SLLastInTick != numticks then --either doesn't have a physobj or its physobj is awake and unfrozen
 			if p:IsConstrained() then --ENTIRE CONTRAPTIONS MUST BE MOVED ALL AT ONCE
 				local pcon = GH.ConstrainedEntities(p)
@@ -695,64 +684,64 @@ end
 -- Name: PhysGhostTick
 -- Desc: Process a physghost pair.
 ------------------------------------------------------------------------------------------
-function GH.PhysGhostTick(p,g)
-	if IsValid(p) and IsValid(g) then
-		if (g.Expire and not g.Permanent and CurTime() > g.Expire) or not GH.SHIPS[g.GHProxyRoot] then
-			GH.ReleasePhysGhost(p,g)
-		else
-			--calculate stuff
-			local ph,gh = p.SLHull,g.SLHull
-			if (IsValid(ph) && IsValid(gh)) then
-				--do stuff
-				local gbang = gh:RealLocalToWorldAngles(ph:RealWorldToLocalAngles(p:GetRealAngles()))
-				local gbpos = gh:RealLocalToWorld(ph:RealWorldToLocal(p:GetRealPos()))
-				local i
-				for i=1,p:GetPhysicsObjectCount() do
-					local pp,gp = p:GetPhysicsObjectNum(i-1),g:GetPhysicsObjectNum(i-1)
-					if IsValid(pp) and IsValid(gp) then
-						local gpos = gh:RealLocalToWorld(ph:RealWorldToLocal(pp:GetPos()))
-						local gang = gh:RealLocalToWorldAngles(ph:RealWorldToLocalAngles(pp:GetAngles()))
-						local gvel = pp:LocalToWorld(gp:WorldToLocal(gp:GetVelocity()+gp:GetPos()))-pp:GetPos()
-						if gp:IsMoveable() ~= pp:IsMoveable() then gp:EnableMotion(pp:IsMoveable()) end
-						if (IsValid(g.HeldBy) and g.HeldBone == i-1) or gp:HasGameFlag(4) then --safe to assume it's being physgunned-- that means we obey the ghost
-							/*if (gp:GetMass() < 500) then --if its mass is low enough that it moves too slow
-								g.OldBoneMass = gp:GetMass() --record the old mass
-								gp:SetMass(500) --change the mass to something draggable
-								g.FixBoneMass = g.HeldBone --and tell the "let go" hook to fix it later
-							end*/
-							gp:EnableCollisions(true)
-							pp:SetVelocity((gp:GetPos() - gpos) + gvel) --apply vel changes to the nonghost
-							pp:AddAngleVelocity(vector_origin-pp:GetAngleVelocity()) --nullify angular velocity
-							pp:AddAngleVelocity(gp:GetAngleVelocity()) --inherit ghost's angvel
-							gp:AddAngleVelocity(vector_origin-gp:GetAngleVelocity()) --nullify ghost's angvel
-							g.Expire = CurTime()+0.5
-						else --freely moving, so obey the nonghost
-							g:SetRealPos(gbpos) --update the base location
-							gp:SetVelocity(pp:GetVelocity())
-							gp:SetPos(gpos) --update the ghost's location
-							if p.InShip then
-								gp:EnableCollisions(false)
-							end
-							gp:AddAngleVelocity(vector_origin-gp:GetAngleVelocity())
-							gp:AddVelocity(vector_origin) --nullify the ghosts's velocity to avoid spazz
-						end
-						--NO SLEEPING KTHX
-						pp:Wake()
-						gp:Wake()
-						if gp:GetMass() ~= pp:GetMass() then gp:SetMass(pp:GetMass()) end
-						gp:SetPos(gpos) --update the bone's location
-						gp:SetAngles(gang) --update the bone's angles
-					end
+local function rotateVelocity(velocity, from, to)
+	local relative = WorldToLocal(velocity, angle_zero, vector_origin, from:GetRealAngles())
+	local result = LocalToWorld(relative, angle_zero, vector_origin, to:GetRealAngles())
+	return result
+end
+
+-- The original owns the mass, motion and collision flags. A confirmed hold
+-- can drive one movable bone through the copy, never the rest of a ragdoll.
+function GH.PhysGhostTick(prop, proxy)
+	if not IsValid(prop) or not IsValid(proxy) or not GH.SHIPS[proxy.GHProxyRoot] then
+		GH.ReleasePhysGhost(prop, proxy)
+		return
+	end
+	local holder = proxy.GHHeldBy
+	local held = IsValid(holder) and holder.GHHolding == proxy and holder.InShip == proxy.InShip
+	if not held and not proxy.Permanent and proxy.Expire and CurTime() > proxy.Expire then
+		GH.ReleasePhysGhost(prop, proxy)
+		return
+	end
+	local source, destination = prop.SLHull, proxy.SLHull
+	local root = proxy.GHProxyRoot
+	-- A transient eye copy can outlive a crossing, even with no holder.
+	-- Discard the old transform before it can be applied a second time.
+	if not IsValid(source) or not IsValid(destination) or (prop.InShip and prop.InShip ~= root)
+		or (prop.InShip == root) ~= (destination == root) then
+		GH.ReleasePhysGhost(prop, proxy)
+		return
+	end
+	if held then proxy.Expire = CurTime() + 0.5 end
+
+	for i = 0, math.min(prop:GetPhysicsObjectCount(), proxy:GetPhysicsObjectCount()) - 1 do
+		local po, gp = prop:GetPhysicsObjectNum(i), proxy:GetPhysicsObjectNum(i)
+		if IsValid(po) and IsValid(gp) then
+			local driving = held and proxy.GHHeldBone == i and po:IsMoveable() and gp:IsMoveable()
+			local collide = po:IsCollisionEnabled() and (not prop.InShip or driving)
+			if gp:IsCollisionEnabled() ~= collide then gp:EnableCollisions(collide) end
+			if gp:GetMass() ~= po:GetMass() then gp:SetMass(po:GetMass()) end
+			if driving then
+				local goal = source:RealLocalToWorld(destination:RealWorldToLocal(gp:GetPos()))
+				local velocity = rotateVelocity(gp:GetVelocity(), destination, source)
+				po:SetVelocity(goal - po:GetPos() + velocity)
+				po:AddAngleVelocity(gp:GetAngleVelocity() - po:GetAngleVelocity())
+			else
+				if gp:IsMoveable() ~= po:IsMoveable() then
+					gp:EnableMotion(po:IsMoveable())
 				end
-				g:SetMaxHealth(10000)
-				g:SetHealth(10000) --don't let it explode
-				g:SetRealPos(gbpos) --update the ghost's location
-				g:SetAngles(gbang) --update the ghost's angles
-				g:SetRenderMode(RENDERMODE_NONE)
+				local pos = destination:RealLocalToWorld(source:RealWorldToLocal(po:GetPos()))
+				local ang = destination:RealLocalToWorldAngles(source:RealWorldToLocalAngles(po:GetAngles()))
+				if gp:GetPos():DistToSqr(pos) > 0.0001 then gp:SetPos(pos) end
+				if gp:GetAngles() ~= ang then gp:SetAngles(ang) end
+				if po:IsAsleep() then
+					if not gp:IsAsleep() then gp:Sleep() end
+				elseif gp:IsMoveable() then
+					gp:SetVelocity(rotateVelocity(po:GetVelocity(), source, destination))
+					gp:AddAngleVelocity(po:GetAngleVelocity() - gp:GetAngleVelocity())
+				end
 			end
 		end
-	else
-		GH.ReleasePhysGhost(p, g)
 	end
 end
 ------------------------------------------------------------------------------------------
@@ -770,7 +759,7 @@ function GH.PlayerEyeGhosts(p)
 	elseif IsValid(e) and IsValid(e.Ghost) and IsValid(e.Ghost.MyShip) and GH.SHIPS[e.Ghost.MyShip] and p.InShip != e.Ghost.MyShip then
 		local ph = e.Ghost.MyShip
 		local ie = GH.GetInteriorEyeTrace(ph,p).Entity --lol it says php and the variable is IE, what a coincidence
-		if IsValid(ie) and ie.InShip == ph and !(ie.SLIsGhost and ie.SLMyGhost.InShip == p.InShip) then
+		if IsValid(ie) and ie.InShip == ph and not (ie.SLIsGhost and IsValid(ie.SLMyGhost) and ie.SLMyGhost.InShip == p.InShip) then
 			if IsValid(GH.PHYSGHOSTS[ie]) and GH.PHYSGHOSTS[ie].GHProxyRoot == ph and not GH.PHYSGHOSTS[ie].InShip then
 				GH.PHYSGHOSTS[ie].Expire = CurTime()+0.5
 			else
@@ -813,48 +802,53 @@ end
 -- Name: SLShipTick
 -- Desc: Think hook that handles hulls and physghosts
 ------------------------------------------------------------------------------------------
-hook.Add("Think","SLShipTick",function()
-xpcall(function()
-	if next(GH.SHIPS) then
-		for _,p in pairs(player.GetAll()) do GH.PlayerEyeGhosts(p) end
+local function updateShip(root, data)
+	if data.Closing or not data.MainGhost then return end
+	if not IsValid(root) or not IsValid(data.MainGhost) then
+		GH.UnHull(root)
+		return
 	end
-	--update the physghosts
-	for p,g in pairs(GH.PHYSGHOSTS) do
-		--check stuff
-		GH.PhysGhostTick(p,g)
+	data.LastOrigin, data.LastAngles = root:GetRealPos(), root:GetRealAngles()
+	data.LastGhostOrigin, data.LastGhostAngles = data.MainGhost:GetRealPos(), data.MainGhost:GetRealAngles()
+	if data.NeedsRebuild or (numticks % 6 == 3 and GH.HullChanged(root, data)) then
+		local ok, reason = GH.UpdateHull(root)
+		if not ok then reportFailure(data, "rebuild", reason) return end
 	end
-	--hax the rockets
-	for r,p in pairs(GH.ROCKETHAX) do
-		GH.RocketFly(r,p)
+	if data.RefreshNearby or numticks % 6 == 0 then
+		root.SLLastFind = ents.RealFindInSphere(root:RealLocalToWorld(data.Center), data.Radius + 300)
+		data.RefreshNearby = nil
 	end
-	--scary discovery stuff hurr durr
-	if CurTime() > nexttick then
-		numticks = numticks + 1
-		nexttick = CurTime()+0.2
-		for ent,data in pairs(GH.SHIPS) do
-			if data.MainGhost and (not IsValid(ent) or not IsValid(data.MainGhost)) then
-				GH.UnHull(ent)
-			elseif IsValid(ent) and IsValid(data.MainGhost) and not data.Closing then
-				data.LastOrigin, data.LastAngles = ent:GetRealPos(), ent:GetRealAngles()
-				data.LastGhostOrigin, data.LastGhostAngles = data.MainGhost:GetRealPos(), data.MainGhost:GetRealAngles()
-				if data.NeedsRebuild or (numticks % 6 == 3 and table.Count(data.Welds) ~= table.Count(GH.ConstrainedEntities(ent))) then
-					data.NeedsRebuild = nil
-					GH.UpdateHull(ent)
-				end
-			end
-			if GH.SHIPS[ent] == data and IsValid(ent) and IsValid(data.MainGhost) and not data.Closing then
-				local pos,rad = ent:RealLocalToWorld(data.Center),data.Radius
-				ent.SLLastFind = (numticks % 6 ~= 0 and ent.SLLastFind or ents.RealFindInSphere(pos,rad+300))
-				for _,p in pairs(ent.SLLastFind) do
-					GH.TryEat(ent,p,data)
-				end
-				for k,p in pairs(data.Contents) do
-					GH.TrySpit(k,ent,p,data)
-				end
-			end
+	for _, obj in ipairs(root.SLLastFind) do
+		if data.Closing then return end
+		runUpdate(data, "entry", GH.TryEat, root, obj, data)
+	end
+	for k, obj in pairs(data.Contents) do
+		if data.Closing then return end
+		runUpdate(data, "exit", GH.TrySpit, k, root, obj, data)
+	end
+end
+
+hook.Add("Think", "SLShipTick", function()
+	local active = next(GH.SHIPS)
+	if not active and not next(GH.PHYSGHOSTS) and not next(GH.ROCKETHAX) then return end
+	if active then
+		for _, ply in ipairs(player.GetAll()) do
+			if ply:Alive() then runUpdate(GH.SHIPS[ply.InShip], "eye trace", GH.PlayerEyeGhosts, ply) end
 		end
 	end
-end,ErrorNoHalt)
+	for prop, proxy in pairs(GH.PHYSGHOSTS) do
+		local data = IsValid(proxy) and GH.SHIPS[proxy.GHProxyRoot] or nil
+		runUpdate(data, "physics copy", GH.PhysGhostTick, prop, proxy)
+	end
+	for rocket, owner in pairs(GH.ROCKETHAX) do
+		runUpdate(nil, "rocket", GH.RocketFly, rocket, owner)
+	end
+	if not active or CurTime() < nexttick then return end
+	numticks = numticks + 1
+	nexttick = CurTime() + 0.2
+	for root, data in pairs(GH.SHIPS) do
+		runUpdate(data, "hull", updateShip, root, data)
+	end
 end)
 ------------------------------------------------------------------------------------------
 -- Name: SLSpawn
@@ -906,71 +900,106 @@ end)
 -- Vehicle Hooks
 -- Desc: Hook vehicles and provide needed functionality
 ------------------------------------------------------------------------------------------
-hook.Add("CanPlayerEnterVehicle","SLVehicleEnterFix",function(ply,car)
-	if (ply.InShip && !car.InShip) then
-		GH.ShipSpit(ply.InShip,ply)
-	end
-end)
-hook.Add("PlayerLeaveVehicle","SLVehicleFix",function(ply,car)
-	if (car.InShip && !ply.InShip) then
-		GH.ShipEat(car.InShip,ply,true)
-	end
-end)
+-- Permission checks can fail. Change membership only after a seat change
+-- succeeds, or when the occupied seat itself crosses a hull boundary.
+function GH.SyncDriver(ply, car)
+	if not IsValid(ply) or not ply:IsPlayer() or not IsValid(car) then return end
+	GH.CancelPlayerMove(ply)
+	local root = car.InShip
+	if ply.InShip == root then return end
+	if ply.InShip then GH.ShipSpit(ply.InShip, ply, true, true, true, true) end
+	if root and ply:Alive() then GH.ShipEat(root, ply, true) end
+end
+hook.Add("PlayerEnteredVehicle", "SLVehicleEnterFix", GH.SyncDriver)
+hook.Add("PlayerLeaveVehicle", "SLVehicleFix", GH.SyncDriver)
 ------------------------------------------------------------------------------------------
 -- Name: SLDeath
 -- Desc: Remove dead players from ships
 ------------------------------------------------------------------------------------------
 hook.Add("PlayerDeath","SLDeath",function(ply)
+	GH.CancelPlayerMove(ply)
+	GH.EndHold(ply, ply.GHHolding)
 	local root = ply.InShip
 	if not root then return end
 	timer.Simple(0, function()
-		if IsValid(ply) and ply.InShip == root and GH.SHIPS[root] and not ply:Alive() then GH.ShipSpit(root, ply) end
+		if IsValid(ply) and ply.InShip == root and GH.SHIPS[root] and not ply:Alive() then GH.ShipSpit(root, ply, nil, true, true, true) end
 	end)
 end)
 ------------------------------------------------------------------------------------------
 -- Physgun/Collision Hooks
 -- Desc: Hook the physgun and collision and provide needed functionality
 ------------------------------------------------------------------------------------------
-hook.Add("OnPhysgunFreeze","PhysGhostFreeze",function(wep,phy,ent,ply)
-	if (IsValid(ent) && IsValid(ent.SLMyGhost)) then ent.SLMyGhost:GetPhysicsObject():EnableMotion(false) end
-end)
-hook.Add("PhysgunPickup","NoGrab",function(ply,ent)
-	if IsValid(ent) && IsValid(ply) then
-		if ply.InShip and not IsValid(ply.InShip) then return false end
-		if ent.InShip and not IsValid(ent.InShip) then return false end
-		if ply.InShip != ent.InShip then
-			return false
-		end
-		if IsValid(ent.MyShip) and GH.SHIPS[ent.MyShip] then --indicates that it's a ghost hull and shouldn't be moved
-			return false
+local frozen = setmetatable({}, {__mode = "kv"})
+
+local function originalBone(proxy, phys)
+	if not IsValid(proxy) or not proxy.SLIsGhost or not IsValid(phys) then return end
+	local prop = proxy.SLMyGhost
+	if not IsValid(prop) or GH.PHYSGHOSTS[prop] ~= proxy then return end
+	for i = 0, math.min(proxy:GetPhysicsObjectCount(), prop:GetPhysicsObjectCount()) - 1 do
+		if proxy:GetPhysicsObjectNum(i) == phys then
+			local original = prop:GetPhysicsObjectNum(i)
+			if IsValid(original) then return prop, original end
 		end
 	end
+end
+
+-- Use successful freeze and unfreeze notifications. Let Sandbox and prop
+-- protection decide on the original, including its own frozen-object list.
+hook.Add("PlayerFrozeObject", "PhysGhostFreeze", function(ply, proxy, phys)
+	if not IsValid(phys) then return end
+	frozen[phys] = nil
+	local prop, original = originalBone(proxy, phys)
+	if not prop or phys:IsMoveable() or not original:IsMoveable() or prop:GetUnFreezable() then return end
+	gamemode.Call("OnPhysgunFreeze", ply:GetActiveWeapon(), original, prop, ply)
+	if IsValid(original) and not original:IsMoveable() then frozen[original] = ply end
 end)
-hook.Add("OnPhysgunPickup","HeldBy",function(ply,ent)
-	if IsValid(ent) && IsValid(ply) then
-		ent.HeldBy = ply
-		ent.HeldBone = ply:RealEyeTrace().PhysicsBone
-		if ent.HeldBone and IsValid(ent:GetPhysicsObjectNum(ent.HeldBone)) then
-			ent.OldMass = ent:GetPhysicsObjectNum(ent.HeldBone):GetMass()
-		end
-		ply.Holding = ent
-	end
+
+hook.Add("PlayerUnfrozeObject", "PhysGhostUnfreeze", function(ply, proxy, phys)
+	if not IsValid(phys) then return end
+	frozen[phys] = nil
+	local prop, original = originalBone(proxy, phys)
+	if not prop or not phys:IsMoveable() or original:IsMoveable() or prop:GetUnFreezable() then return end
+	if not gamemode.Call("CanPlayerUnfreeze", ply, prop, original) then return end
+	original:EnableMotion(true)
+	original:Wake()
+	gamemode.Call("PlayerUnfrozeObject", ply, prop, original)
 end)
-hook.Add("PhysgunDrop","HeldBy",function(ply,ent)
-	if IsValid(ent) && IsValid(ply) then
-		ent.HeldBy = nil
-		ent.HeldBone = nil
-		ply.Holding = nil
-		if ent.FixBoneMass and ent.OldBoneMass then
-			ent:GetPhysicsObjectNum(ent.FixBoneMass):SetMass(ent.OldBoneMass)
-		end
-	end
+
+local checkingPlayer, checkingProp
+hook.Add("PhysgunPickup", "NoGrab", function(ply, ent)
+	if not IsValid(ent) or not IsValid(ply) then return end
+	if ent.MyShip and GH.SHIPS[ent.MyShip] then return false end
+	if ply == checkingPlayer and ent == checkingProp then return end
+	if ply.InShip ~= ent.InShip or (ply.InShip and not IsValid(ply.InShip)) then return false end
+	if not ent.SLIsGhost then return end
+	local original = ent.SLMyGhost
+	if not IsValid(original) or GH.PHYSGHOSTS[original] ~= ent or checkingPlayer then return false end
+	checkingPlayer, checkingProp = ply, original
+	local ok, allowed = pcall(gamemode.Call, "PhysgunPickup", ply, original)
+	checkingPlayer, checkingProp = nil, nil
+	if not ok then reportFailure(GH.SHIPS[ent.GHProxyRoot], "pickup", allowed) end
+	if not ok or not allowed then return false end
 end)
-hook.Add("CanPlayerUnfreeze","NoUnfreeze",function(ply,ent)
-	if ply.InShip != ply:GetEyeTrace(true,true).Entity.InShip then
-		return false
+hook.Add("OnPhysgunPickup", "GHBeginHold", function(ply, ent)
+	if not IsValid(ply) or not IsValid(ent) then return end
+	if ply.GHHolding then GH.EndHold(ply, ply.GHHolding) end
+	if ent.GHHeldBy then GH.EndHold(ent.GHHeldBy, ent) end
+	local bone = 0
+	if ent:GetPhysicsObjectCount() > 1 then
+		local pos = ply:RealShootPos()
+		local trace = GH.TraceLine({start = pos, endpos = pos + ply:RealAimVector() * 32768, filter = ply})
+		if not trace or trace.Entity ~= ent then return end
+		bone = trace.PhysicsBone
 	end
-	if IsValid(ent.MyShip) and GH.SHIPS[ent.MyShip] then --indicates that it's a ghost hull and shouldn't be moved
+	if not bone or bone < 0 or bone >= ent:GetPhysicsObjectCount() or not IsValid(ent:GetPhysicsObjectNum(bone)) then return end
+	ent.GHHeldBy, ent.GHHeldBone, ply.GHHolding = ply, bone, ent
+end)
+hook.Add("PhysgunDrop", "GHEndHold", function(ply, ent) GH.EndHold(ply, ent) end)
+hook.Add("CanPlayerUnfreeze", "NoUnfreeze", function(ply, ent, phys)
+	if not IsValid(ent) then return end
+	if IsValid(ent.MyShip) and GH.SHIPS[ent.MyShip] then return false end
+	-- A frozen proxy's original is also on the player's unfreeze list.
+	if frozen[phys] ~= ply and ply.InShip ~= ent.InShip and not (IsValid(ent.SLMyGhost) and ent.SLMyGhost.InShip == ply.InShip) then
 		return false
 	end
 end)

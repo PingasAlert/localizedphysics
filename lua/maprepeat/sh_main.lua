@@ -157,98 +157,67 @@ function MapRepeat.PosToCell(_pos,_pos2) -- Get the cell the position is in
 	if z == -0 then z = 0 end
 	return x..' '..y..' '..z, pos,pos2 -- Return cell number as a string and the two positions
 end
--- The core owns util.TraceLine. Return the physical hit and cell for the
--- caller to convert exactly once, depending on whether a ship was hit.
-function MapRepeat.TraceLine(tr)
-	local cell
-	cell,tr.start,tr.endpos = MapRepeat.PosToCell(tr.start,tr.endpos) -- Get cell the TraceLine is in
-	for _,e in pairs(ents.GetAll()) do -- Get all entities
-		if !MapRepeat.InCell(e,cell) && (CLIENT or e:GetMoveType() != MOVETYPE_NONE) then -- If the entity isn't in your cell
-			if type(tr.filter) != 'table' then tr.filter = {tr.filter} end 
-			tr.filter[#tr.filter+1] = e -- Add the entity to the filters list (so it won't hit stuff not in its cell)
+
+-- Apply cell membership only to entities considered by the engine. Building a
+-- new exclusion list from ents.GetAll for every eye trace scales with the map.
+local function cellFilter(trace, cell, allowStatic)
+	local original = trace.filter
+	local lookup
+	if type(original) == "table" and not IsEntity(original) then
+		lookup = {}
+		for _, item in ipairs(original) do lookup[item] = true end
+	end
+	return function(ent)
+		if not MapRepeat.InCell(ent, cell) and not (allowStatic and ent:GetMoveType() == MOVETYPE_NONE) then
+			return false
 		end
-	end
-	local tro = GravHull.TraceLine(tr)
-	return tro,cell
-end
-
---
--- WE NEED MORE UTIL TRACES SIR, WE NEED MORE.
---
-
-if !util.RealTraceEntity then -- If we don't know what RealTraceEntity
-	util.RealTraceEntity = util.TraceEntity -- RealTraceEntity is just a duplicate of TraceEntity
-end
-function util.TraceEntity(te,ent) -- Override  for TraceEntity
-	if !MapRepeat then -- If MapRepeat isn't active
-		util.TraceEntity = util.RealTraceEntity -- Reset to normal TraceEntity
-		return util.TraceEntity(te,ent) -- Perform normal TraceEntity
-	end
-	
-	cell,te.start,te.endpos = MapRepeat.PosToCell(te.start,te.endpos) -- Get the cell the TraceEntity is in
-	for _,e in pairs(ents.GetAll()) do -- Get all entities
-		if !MapRepeat.InCell(e,cell) then -- If the entity isnt in your cell
-			if type(te.filter) != 'table' then te.filter = {te.filter} end
-				te.filter[#te.filter+1] = e -- Add the entities to the filters list
+		if lookup then
+			local listed = lookup[ent] or lookup[ent:GetClass()] or false
+			if trace.whitelist then return listed end
+			return not listed
 		end
+		if type(original) == "function" then return original(ent) end
+		return ent ~= original
 	end
-	
-	local teo = util.RealTraceEntity(te,ent) -- Make a new trace so we don't stack overflow
-	teo.HitPos = MapRepeat.CellToPos(teo.HitPos,cell)
-	teo.StartPos = te.start
-	return teo -- Return TraceEntity with the new filters
 end
 
-if !util.RealTraceHull then -- If we don't know what RealTraceHull is
-	util.RealTraceHull = util.TraceHull -- RealTraceHull is just a duplicate of TraceHull
+local function copyPoint(point)
+	if not point then return Vector() end
+	return Vector(point.x, point.y, point.z)
 end
-function util.TraceHull(th) -- Override for TraceHull
-	if !MapRepeat then -- If MapRepeat isn't active
-		util.TraceHull = util.RealTraceHull -- Reset to normal TraceHull
-		return util.TraceHull(th) -- Perform normal TraceHull
+
+local function cellTrace(fn, trace, line, ...)
+	local query = {}
+	for key, value in pairs(trace) do query[key] = value end
+	local cell, start, finish = MapRepeat.PosToCell(copyPoint(trace.start), copyPoint(trace.endpos))
+	query.start, query.endpos = start, finish
+	query.filter, query.whitelist = cellFilter(trace, cell, line and SERVER), nil
+	local result = fn(query, ...)
+	if result then
+		if result.StartPos then result.StartPos = MapRepeat.CellToPos(result.StartPos, cell) end
+		-- For a line the core decides whether the hit is on a hull occupant.
+		if not line and result.HitPos then result.HitPos = MapRepeat.CellToPos(result.HitPos, cell) end
 	end
-
-	cell,th.start,th.endpos = MapRepeat.PosToCell(th.start,th.endpos) -- Get the cell the TraceHull is in
-	
-	local tho = util.RealTraceHull( { -- Make a new trace so we don't stack overflow
-	start = th.start,
-	endpos = th.endpos,
-	filter = function(e)
-		if(type(th.filter) == 'function') then -- Function to add entities to new filter
-			pass = th.filter(e)
-		else
-			pass = table.HasValue(th.filter,e)
-		end
-		return MapRepeat.InCell(e,cell) && pass
-	end,
-	mins = th.mins,
-	maxs = th.maxs,
-	} )
-	
-	return tho -- Return TraceHull with new filters
+	return result, cell
 end
 
-if !util.RealQuickTrace then -- If we don't know what RealQuickTrace is
-	util.RealQuickTrace = util.QuickTrace -- RealQuickTrace is just a duplicate of QuickTrace
+-- Stock util.QuickTrace delegates to util.TraceLine and needs no override.
+function MapRepeat.TraceLine(trace)
+	return cellTrace(GravHull.TraceLine, trace, true)
 end
-function util.QuickTrace(origin,dir,filter) -- Override for QuickTrace
-	if !MapRepeat then -- If MapRepeat isn't active
-		util.QuickTrace = util.RealQuickTrace -- Reset to normal QuickTrace
-		return util.QuickTrace(origin,dir,filter) -- Perform normal QuickTrace
-	end
 
-	cell = MapRepeat.PosToCell(origin,dir*2147483647) -- Find cell the QuickTrace is in 
-	local nfilter = {} -- Make a new filter
-	
-	for _,e in pairs(ents.GetAll()) do -- Get all entities
-		if !MapRepeat.InCell(e,cell) then -- If the entity isn't in your cell
-			nfilter[#nfilter+1] = e -- Add it to the filters
-		end
-	end	
+util.RealTraceEntity = util.RealTraceEntity or util.TraceEntity
+function util.TraceEntity(trace, ent)
+	if not MapRepeat then return util.RealTraceEntity(trace, ent) end
+	local result = cellTrace(util.RealTraceEntity, trace, false, ent)
+	return result
+end
 
-	local qto = util.RealQuickTrace(origin,dir,nfilter) -- Make a new trace so we don't stack overflow
-	
-	return qto -- Return QuickTrace with new filters
+util.RealTraceHull = util.RealTraceHull or util.TraceHull
+function util.TraceHull(trace)
+	if not MapRepeat then return util.RealTraceHull(trace) end
+	local result = cellTrace(util.RealTraceHull, trace, false)
+	return result
 end
 
 if !RealCleanUpMap then -- If we don't know what RealCleanUpMap is

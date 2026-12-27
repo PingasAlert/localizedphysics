@@ -36,8 +36,9 @@ def main():
             subprocess.run(["luac", "-p", target], check=True)
         print(f"PASS  parsed {len(files)} addon Lua files", flush=True)
 
-        for case in ("hulls", "sync"):
-            subprocess.run(["lua", TESTS / (case + ".lua")], cwd=work, check=True)
+        for case in sorted(TESTS.glob("*.lua")):
+            if case.name != "maps.lua":
+                subprocess.run(["lua", case], cwd=work, check=True)
         for realm in ("server", "client"):
             for mode in ("disabled", "plain", "invalid", "active"):
                 subprocess.run(["lua", TESTS / "maps.lua", realm, mode], cwd=work / "lua", check=True)

@@ -19,7 +19,7 @@ function Entity(index) return visible[index] end
 function LocalPlayer() return ply end
 function IsValid(e) return e and e.valid end
 function Color() return "hidden" end
-function EffectData() return {SetEntity = noop} end
+function EffectData() return {SetEntity = noop, SetOrigin = noop} end
 function include(name) dofile("lua/gravityhull/" .. name) end
 util = {AddNetworkString = noop, Effect = function() effects = effects + 1 end}
 local receivers, hooks, packets = {}, {}, {}
@@ -58,7 +58,7 @@ local function tick(expected)
 	end
 end
 local server = {}
-local client = {SetHullCollision = function(ent, s, hull)
+local client = {GetUnwrappedPos = noop, SetHullCollision = function(ent, s, hull)
 	collisions[ent] = s and {root = s, hull = hull} or nil
 end}
 GravHull = server
@@ -90,7 +90,7 @@ hooks.SLBindShipObjects()
 assert(collisions[ghost].hull and collisions[occupant].root == root and not collisions[proxy].hull)
 assert(ghost.Ghost == root and root.Hull == ghost)
 assert(client.SHIPCONTENTS[occupant].G == ghost and not client.SHIPCONTENTS[proxy])
-assert(effects == 1 and occupant.color == "hidden")
+assert(effects == 1 and occupant.color == "blue")
 deliver(baseline)
 assert(effects == 1, 'idempotent replay')
 hooks.SLRequestShipObjects()
@@ -99,7 +99,7 @@ hooks.SLUnbindShipObject(root, true)
 assert(effects == 1 and occupant.color == 'blue' and not next(collisions))
 hooks.SLWatchShipObject(root)
 hooks.SLBindShipObjects()
-assert(effects == 2 and occupant.color == 'hidden', 'full update')
+assert(effects == 2 and occupant.color == 'blue', 'full update')
 server.ShipObject(occupant, false, false)
 local leave = tick(1)
 assert(not collisions[occupant] and occupant.color == 'blue' and not occupant.WasHidden)

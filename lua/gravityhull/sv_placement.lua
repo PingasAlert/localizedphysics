@@ -70,29 +70,33 @@ function GH.RegisterHull(root, floorDist, gravity)
 		Hull = {}, Ghosts = {}, Contents = {}, Parts = {}, Welds = {},
 		FloorDist = math.Clamp(tonumber(floorDist) or 0, 0, 300),
 		Gravity = math.Clamp(tonumber(gravity) or 100, 0, 500),
-		Contraption = true
+		Contraption = true, RefreshNearby = true, FailedUpdates = 0
 	}
+	root.SLLastFind = {}
 	GH.SHIPS[root] = data
 	return data
 end
 
 -- Stop at other hulls. A moving part may itself have welded attachments, so
 -- traverse once for all linked parts and once for the rigid component only.
-local function connected(root, data, rigid)
+local function connected(root, data, rigid, links)
 	local result, stack = {[root] = root}, {root}
 	while #stack > 0 do
 		local prop = table.remove(stack)
 		for _, link in pairs(prop.Constraints or {}) do
 			if usable(link) then
 				local kind = link:GetClass()
-				local other = link.Ent1 == prop and link.Ent2 or link.Ent1
-				if usable(other) and not result[other] and kind ~= "phys_keepupright"
+				local other = link.Ent1 == prop and link.Ent2 or (link.Ent2 == prop and link.Ent1)
+				if usable(other) and kind ~= "phys_keepupright"
 					and kind ~= "logic_collision_pair" and (not rigid or kind == "phys_constraint") then
-					if data and GH.HULLS[other] and not data.Hull[other] then
-						if not rigid then result[other] = other end
-					else
-						result[other] = other
-						stack[#stack + 1] = other
+					if links then links[link] = kind end
+					if not result[other] then
+						if data and GH.HULLS[other] and not data.Hull[other] then
+							if not rigid then result[other] = other end
+						else
+							result[other] = other
+							stack[#stack + 1] = other
+						end
 					end
 				end
 			end
@@ -103,9 +107,27 @@ end
 
 -- Entity transfers and Map Repeater need the complete constraint graph,
 -- including members of other hulls.
-function GH.ConstrainedEntities(root)
+function GH.ConstrainedEntities(root, links)
 	if not usable(root) then return {} end
-	return connected(root)
+	return connected(root, nil, nil, links)
+end
+
+local function sameEntries(before, after)
+	for key, value in pairs(before) do
+		if after[key] ~= value then return false end
+	end
+	for key in pairs(after) do
+		if not before[key] then return false end
+	end
+	return true
+end
+
+-- Changes can preserve both the prop count and the set of members. For
+-- example, a wall can be re-welded in place or changed into a hinged door.
+function GH.HullChanged(root, data)
+	local links = {}
+	local props = GH.ConstrainedEntities(root, links)
+	return not sameEntries(data.Welds, props) or not sameEntries(data.Links, links)
 end
 
 -- Measure the actual oriented copies relative to the clicked prop's origin.
@@ -229,11 +251,21 @@ local function build(root, data, contraption, normal, pending)
 			GH.ReleasePhysGhost(prop, proxy)
 		end
 	end
-	data.Hull, data.Parts, data.Welds = welds, parts, GH.ConstrainedEntities(root)
+	data.Links = {}
+	data.Hull, data.Parts, data.Welds = welds, parts, GH.ConstrainedEntities(root, data.Links)
 	data.NPos, data.GhostAngle, data.Volume = origin, angle, {}
 	data.Center = WorldToLocal(center, angle_zero, vector_origin, angle)
 	data.Radius = half:Length()
-	root.SLLastFind = nil
+	root.SLLastFind = {}
+	data.RefreshNearby, data.NeedsRebuild = true, nil
+	-- Reusing a copy preserves its network identity. A re-weld may have
+	-- moved the original relative to the floor since the previous layout.
+	for copy, prop in pairs(data.Ghosts) do
+		if prop ~= root then
+			copy:SetRealPos(origin + plan[prop].offset)
+			copy:SetAngles(plan[prop].angles)
+		end
+	end
 	for copy, prop in pairs(pending) do
 		GH.GHOSTS[copy], GH.HULLS[prop], data.Ghosts[copy] = copy, prop, prop
 		prop.Ghost, copy.MyShip = copy, root

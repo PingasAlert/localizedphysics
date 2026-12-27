@@ -2,7 +2,9 @@
 
 This branch focuses on ordinary Sandbox maps. Infinite Maps is experimental and disabled by default in [the loader](lua/autorun/gravityhull_init.lua).
 
-Use matching addon versions on the server and clients. The [regression suite and in-game checklist](tests/README.md) cover placement, collisions, cleanup and late joins. Live multiplayer testing is still pending.
+Use matching addon versions on the server and clients. This branch includes the core stability fixes and the Sandbox fixes for editing rooms, aiming, tools, seats, physics copies, camera movement and rendering.
+
+The [regression suite and in-game checklist](tests/README.md) cover both sets of changes. Live multiplayer testing and [performance measurements](tests/README.md#performance-sampling) are pending.
 
 ## Original credits
 
