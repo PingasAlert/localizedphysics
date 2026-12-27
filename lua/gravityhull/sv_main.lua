@@ -438,7 +438,7 @@ end
 function GH.PhysGhost(root, prop)
 	local data = GH.SHIPS[root]
 	if not data or data.Closing or not IsValid(root) or not IsValid(data.MainGhost)
-		or not IsValid(prop) or prop == root or prop.SLIsGhost or prop:IsPlayer() or prop:IsNPC()
+		or not IsValid(prop) or prop == root or prop.SLIsGhost or prop.MyShip or prop:IsPlayer() or prop:IsNPC()
 		or root.MyShip or root:GetMoveType() ~= MOVETYPE_VPHYSICS or not IsValid(prop:GetPhysicsObject())
 		or hook.Call("CanPhysghost", nil, root, prop) == false then return {} end
 
@@ -799,36 +799,88 @@ end
 -- Name: PlayerEyeGhosts
 -- Desc: Summons physghosts for any illusionary object the player is looking at.
 ------------------------------------------------------------------------------------------
-function GH.PlayerEyeGhosts(p)
-	local e = GH.GetExteriorEyeTrace(p).Entity
-	if IsValid(p.InShip) and GH.SHIPS[p.InShip] and IsValid(e) and !(e.MyShip == p.InShip or e.InShip == p.InShip or GH.SHIPS[p.InShip].Welds[e] or e:IsWorld() or e:IsNPC()) then
-		if IsValid(GH.PHYSGHOSTS[e]) && GH.PHYSGHOSTS[e].InShip == p.InShip then
-			GH.PHYSGHOSTS[e].Expire = CurTime()+0.5
-		else
-			GH.PhysGhost(p.InShip,e).Expire = CurTime()+0.5 
+local function eyeCopy(root, prop)
+	if not IsValid(prop) or prop.MyShip or prop:IsWorld()
+		or prop:IsPlayer() or prop:IsNPC() or prop:IsWeapon() then return end
+	if prop.SLIsGhost then return end
+	local proxy = GH.PHYSGHOSTS[prop]
+	if not IsValid(proxy) then proxy = GH.PhysGhost(root, prop) end
+	if IsValid(proxy) and proxy.GHProxyRoot == root then proxy.Expire = CurTime() + 0.5 end
+end
+
+-- A horizontal ray through cargo on an open floor need not hit the floor.
+-- Clip to the first visible obstruction, then test only occupied rooms along
+-- that segment. Include the open-floor allowance and overhanging props.
+local function outsideTarget(p, direction)
+	local start = p:GetShootPos()
+	-- A copy may still be alive behind another occupant. Only physical
+	-- exterior obstacles shorten the ray. Choose among originals below.
+	local sight = util.TraceLine({
+		start = start, endpos = start + (direction or p:GetAimVector()) * 4096,
+		filter = function(ent)
+			return ent ~= p and not ent.SLIsGhost and not ent.MyShip and not ent.InShip
 		end
-	elseif IsValid(e) and IsValid(e.Ghost) and IsValid(e.Ghost.MyShip) and GH.SHIPS[e.Ghost.MyShip] and p.InShip != e.Ghost.MyShip then
-		local ph = e.Ghost.MyShip
-		local ie = GH.GetInteriorEyeTrace(ph,p).Entity --lol it says php and the variable is IE, what a coincidence
-		if IsValid(ie) and ie.InShip == ph and not (ie.SLIsGhost and IsValid(ie.SLMyGhost) and ie.SLMyGhost.InShip == p.InShip) then
-			if IsValid(GH.PHYSGHOSTS[ie]) and GH.PHYSGHOSTS[ie].GHProxyRoot == ph and not GH.PHYSGHOSTS[ie].InShip then
-				GH.PHYSGHOSTS[ie].Expire = CurTime()+0.5
-			else
-				GH.PhysGhost(ie.InShip,ie).Expire = CurTime()+0.5
-			end
-		end
-	elseif IsValid(p.InShip) then
-		local ph = p.InShip
-		local ie = GH.GetInteriorEyeTrace(ph,p).Entity
-		if IsValid(ie) and ie.InShip == ph then
-			if IsValid(GH.PHYSGHOSTS[ie]) and GH.PHYSGHOSTS[ie].GHProxyRoot == ph and not GH.PHYSGHOSTS[ie].InShip then
-				GH.PHYSGHOSTS[ie].Expire = CurTime()+0.5
-			else
-				GH.PhysGhost(ie.InShip,ie).Expire = CurTime()+0.5
+	})
+	if sight.StartSolid or sight.HitPos == start then return end
+	local delta = sight.HitPos - start
+	local nearest, target, ship = 1
+	for root, data in pairs(GH.SHIPS) do
+		local ghost = data.MainGhost
+		if not data.Closing and next(data.Contents) and IsValid(root) and IsValid(ghost)
+			and (not MapRepeat or MapRepeat.SameCell(p, root)) then
+			local first, last = util.IntersectRayWithSphere(start, delta, root:LocalToWorld(data.Center),
+				data.Radius + data.FloorDist + ShipVol_MinRadius)
+			if first and first < nearest and last > 0 then
+				first, last = math.max(0, first), math.min(last, nearest)
+				-- Physical BSP at the hidden location is unrelated to the
+				-- visible line of sight. The room's own walls still occlude.
+				local tr = GH.TraceLine({
+					start = ghost:RealLocalToWorld(root:WorldToLocal(start + delta * first)),
+					endpos = ghost:RealLocalToWorld(root:WorldToLocal(start + delta * last)),
+					ignoreworld = true,
+					filter = function(ent) return ent.MyShip == root or ent.InShip == root end
+				})
+				local hit = tr.Entity
+				if IsValid(hit) and hit.InShip == root and data.Contents[hit] then
+					nearest = first + (last - first) * tr.Fraction
+					target, ship = hit, root
+				end
 			end
 		end
 	end
+	return target, ship
 end
+
+function GH.PlayerEyeGhosts(p, direction)
+	local root = p.InShip
+	if not IsValid(root) then
+		local target, ship = outsideTarget(p, direction)
+		if target then eyeCopy(ship, target) end
+		return
+	end
+	local data = GH.SHIPS[root]
+	if not data or data.Closing then return end
+	local sight = GH.GetExteriorEyeTrace(p)
+	local e = sight.Entity
+	local inside = GH.GetInteriorEyeTrace(root, p)
+	if IsValid(inside.Entity) and (inside.Fraction or 1) <= (sight.Fraction or 1) then
+		-- The physgun already operates on this side of the boundary.
+		local copy = inside.Entity
+		if copy.SLIsGhost and copy.GHProxyRoot == root then copy.Expire = CurTime() + 0.5 end
+	elseif IsValid(e) and not e.InShip and not data.Welds[e] and not data.Hull[e] then
+		eyeCopy(root, e)
+	end
+end
+
+-- A turn and a click can arrive in one command between two Think calls.
+-- Prepare the target before the native weapon processes that command.
+hook.Add("SetupMove", "GHPreparePickup", function(ply, mv, cmd)
+	if not next(GH.SHIPS) or not cmd:KeyDown(IN_ATTACK) or IsValid(ply.GHHolding) or not ply:Alive() then return end
+	local weapon = ply:GetActiveWeapon()
+	if IsValid(weapon) and weapon:GetClass() == "weapon_physgun" then
+		runUpdate(GH.SHIPS[ply.InShip], "physgun aim", GH.PlayerEyeGhosts, ply, cmd:GetViewAngles():Forward())
+	end
+end)
 ------------------------------------------------------------------------------------------
 -- Name: RocketFly
 -- Desc: Manually sets the velocities of rpg_missiles so they obey external aim.
@@ -1041,6 +1093,9 @@ hook.Add("PhysgunPickup", "NoGrab", function(ply, ent)
 	if not ent.SLIsGhost then return end
 	local original = ent.SLMyGhost
 	if not IsValid(original) or GH.PHYSGHOSTS[original] ~= ent or checkingPlayer then return false end
+	-- An old or shared copy can outlive its line of sight. Recheck before
+	-- handing the original to Sandbox and the owner's permission hooks.
+	if not ply.InShip and outsideTarget(ply) ~= original then return false end
 	checkingPlayer, checkingProp = ply, original
 	local ok, allowed = pcall(gamemode.Call, "PhysgunPickup", ply, original)
 	checkingPlayer, checkingProp = nil, nil

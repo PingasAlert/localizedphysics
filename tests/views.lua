@@ -77,6 +77,7 @@ function EyePos() return Vector(20, 5, 0) end
 function RenderAngles() return angle(90) end
 GravHull = {GetUnwrappedPos=E.GetRealPos}
 local gh = GravHull
+gh.DeckShadow = function() return false end
 local hooks = {}
 hook = {Add=function(name, id, fn) hooks[name] = fn end}
 net = {Receive=nop}
@@ -347,9 +348,31 @@ hooks.PostRender()
 unavailable = false
 assert(IsValid(frame()) and live==1)
 
+-- Crossing a visibility boundary for the hidden room must not switch
+-- the prop's lighting or freeze the model at its old world position.
+local visible, drawn = binding.shadow, barrel.draws
+barrel.dormant, ghost.dormant = true, true
+root.pos = Vector(110)
+hooks.RenderScene()
+binding.effect:Render()
+assert(binding.shadow==visible and barrel.draws==drawn and live==1)
+near(visible.pos, Vector(110,5))
+hooks.PostRender()
+barrel.dormant, ghost.dormant = false, false
+assert(frame()==visible)
+
+-- Once the visible hull goes dormant, neither render path should draw.
+root.dormant = true
+hooks.RenderScene()
+binding.effect:Render()
+assert(not visible.valid and not binding.shadow and live==0 and barrel.draws==drawn)
+hooks.PostRender()
+root.dormant = false
+assert(IsValid(frame()) and live==1)
+
 for _,case in ipairs({
 	{barrel,'hidden',true}, {barrel,'mode',RENDERMODE_NONE},
-	{barrel.tint,'a',0}, {barrel,'dormant',true}, {binding.effect,'valid',false},
+	{barrel.tint,'a',0}, {binding.effect,'valid',false},
 	{root,'valid',false}, {barrel,'kind','prop_ragdoll'}
 }) do
 	local obj, key, value = table.unpack(case)

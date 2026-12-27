@@ -1085,3 +1085,137 @@ do
  empty()
 end
 print('PASS  external use honors denial and framework seat selection')
+
+-- A level ray through a barrel standing on the far end of a rotated
+-- open floor misses every visible panel. Only the hidden room contains
+-- the actual body. Fractions can extend outside either end of the ray.
+do
+ local oldSphere,oldTrace,oldGM,oldVisible=util.IntersectRayWithSphere,gh.TraceLine,gamemode,util.TraceLine
+ local function dot(a,b) return a.x*b.x+a.y*b.y+a.z*b.z end
+ util.IntersectRayWithSphere=function(start,delta,center,radius)
+  local gap=start-center
+  local a,b,c=dot(delta,delta),dot(gap,delta),dot(gap,gap)-radius*radius
+  local d=b*b-a*c
+  if d>=0 then return (-b-math.sqrt(d))/a,(-b+math.sqrt(d))/a end
+ end
+ prop.IsWeapon=no
+ local rooms={}
+ local function floorAt(x,y,occupied)
+  local root=make(x,y-68,90)
+  root.WorldToLocal=root.RealWorldToLocal
+  root.half=Vector(80,40,3)
+  gh.RegisterHull(root,72,100)
+  expect(gh.UpdateHull(root,0))
+  if occupied then
+   local barrel=make()
+   barrel.pos=root.Ghost:RealLocalToWorld(Vector(68,0,28))
+   barrel.phys.GetVelocity,barrel.phys.SetVelocity=prop.GetVelocity,noop
+   barrel.phys.GetMass=function() return 50 end
+   barrel.phys.IsAsleep,barrel.phys.IsMoveable=yes,yes
+   expect(gh.ShipEat(root,barrel,true))
+   rooms[root]=barrel
+   return root,barrel
+  end
+  return root
+ end
+ local floor,barrel=floorAt(1170,0,true)
+ local far,other=floorAt(1650,0,true)
+ local behind=floorAt(100,0,true)
+ local off=floorAt(1150,1300,true)
+ local vacant=floorAt(910,0,false)
+ local viewer=playerObject()
+ viewer.pos=Vector(700,0,28)
+ viewer.GetShootPos=viewer.GetRealPos
+ viewer.GetAimVector=function() return Vector(1,0,0) end
+ local limit,blocker
+ util.TraceLine=function(q)
+  expect(q.start==viewer.pos and near(q.endpos.x,viewer.pos.x+4096))
+  expect(not q.filter(viewer) and q.filter(floor) and not q.filter(barrel) and not q.filter(floor.Ghost))
+  if blocker and q.filter(blocker) then return {HitPos=Vector(limit,0,28),Entity=blocker} end
+  return {HitPos=q.endpos}
+ end
+ local wall,raw=false,0
+ gh.TraceLine=function(q)
+  raw=raw+1
+  expect(q.ignoreworld and not q.filter(viewer))
+  local room
+  for r in pairs(gh.SHIPS) do
+   if q.filter(r.Ghost) then expect(not room); room=r end
+  end
+  expect(room==floor or room==far,'traced an empty room or one outside the segment')
+  local prop=rooms[room]
+  expect(q.filter(prop) and not q.filter(room==floor and other or barrel))
+  local a,b=room.Ghost:RealWorldToLocal(q.start),room.Ghost:RealWorldToLocal(q.endpos)
+  expect(near(a.x,68) and near(b.x,68) and near(a.z,28) and near(b.z,28) and b.y<a.y)
+  local fraction=a.y/(a.y-b.y)
+  if fraction<0 or fraction>1 then return {Fraction=1} end
+  return {Entity=wall and room.Ghost or prop,Fraction=fraction}
+ end
+ local function aim(x,hit)
+  limit,blocker=x,hit
+  gh.PlayerEyeGhosts(viewer)
+ end
+ aim(780,world)
+ expect(raw==0,'a near obstruction should prune the entire ray')
+ aim(1130,world)
+ expect(raw==1 and not next(gh.PHYSGHOSTS),'reached through a solid obstruction')
+ wall=true
+ aim(1300)
+ expect(not next(gh.PHYSGHOSTS),'reached through a hidden wall')
+ wall=false
+ for _,kind in ipairs({'IsPlayer','IsNPC','IsWeapon'}) do
+  barrel[kind]=yes
+  aim(1300)
+  expect(not next(gh.PHYSGHOSTS),'copied '..kind)
+  barrel[kind]=nil
+ end
+ -- Even if the previous Think used another direction, the first attack
+ -- command needs the right copy before the native physgun trace.
+ local weapon=make()
+ weapon.kind='weapon_physgun'
+ viewer.GetActiveWeapon=function() return weapon end
+ local forward=viewer.GetAimVector
+ local cmd={KeyDown=yes,GetViewAngles=function() return {Forward=forward} end}
+ viewer.GetAimVector=function() return Vector(-1,0,0) end
+ hooks.GHPreparePickup(viewer,nil,cmd)
+ viewer.GetAimVector=forward
+ local proxy=gh.PHYSGHOSTS[barrel]
+ expect(IsValid(proxy) and not proxy.InShip and not gh.PHYSGHOSTS[other])
+ expect(proxy.pos:Distance(Vector(1170,0,28))<0.01 and proxy.GHProxyRoot==floor)
+ for i=1,4 do
+  tick=tick+0.25
+  aim(1160,proxy)
+  expect(gh.PHYSGHOSTS[barrel]==proxy and proxy.Expire>tick and not gh.PHYSGHOSTS[proxy])
+ end
+ local rear=gh.PhysGhost(far,other)
+ rear.Expire=tick
+ aim(1640,rear)
+ expect(rear.Expire==tick and proxy.Expire>tick,'stale rear copy masked nearer cargo')
+ expect(hooks.NoGrab(viewer,rear)==false,'picked through nearer cargo')
+ aim(1130,world)
+ expect(hooks.NoGrab(viewer,proxy)==false,'picked through the world with a stale copy')
+ aim(1160,proxy)
+ local allowed=false
+ gamemode={Call=function(name,ply,ent)
+  expect(name=='PhysgunPickup' and ply==viewer and ent==barrel)
+  return allowed
+ end}
+ expect(hooks.NoGrab(viewer,proxy)==false and not viewer.GHHolding)
+ allowed=true
+ expect(hooks.NoGrab(viewer,proxy)==nil and not viewer.GHHolding)
+ hooks.GHBeginHold(viewer,proxy)
+ expect(viewer.GHHolding==proxy and proxy.GHHeldBy==viewer)
+ hooks.GHEndHold(viewer,proxy)
+ tick=tick+1
+ gh.PhysGhostTick(barrel,proxy)
+ gh.PhysGhostTick(other,rear)
+ expect(not IsValid(proxy) and not next(gh.PHYSGHOSTS) and not viewer.GHHolding)
+ -- Start inside the bounding sphere and end at a solid surface behind the barrel.
+ viewer.pos=Vector(1120,0,28)
+ aim(1200,floor)
+ expect(IsValid(gh.PHYSGHOSTS[barrel]))
+ for _,r in ipairs({floor,far,behind,off,vacant}) do gh.UnHull(r) end
+ util.IntersectRayWithSphere,gh.TraceLine,gamemode,util.TraceLine=oldSphere,oldTrace,oldGM,oldVisible
+ empty()
+end
+print('PASS  resting cargo pickup, clipped sight lines, rotated floors, proxy refresh and expiry')

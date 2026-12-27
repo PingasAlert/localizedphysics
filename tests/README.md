@@ -13,6 +13,7 @@ The runner converts the GLua operators and comments used here in a temporary dir
 - `spatial.lua` checks both realms for same-tick movement, trigger flags, angles, cursor aim, trace length and sphere queries.
 - `tools.lua` checks dispatch, denied actions, rotated anchors, Wire Hydraulic endpoints, failed constraints and preservation of arguments and return values.
 - `views.lua` checks camera and viewmodel poses, weapons, seats, spectating, prop lighting and shadows, material overrides and cleanup after drawing failures.
+- `deck.lua` covers contact shadows on the hull's own panels, edge clipping, lifting, visibility, caching and shadow settings.
 - `performance.lua` checks the optional sampling helper with simulated clocks.
 - `traces.lua` exercises repeated line, hull, entity and quick traces across seams, including corners, filters, reused output tables and moving hulls.
 - `repeat_sync.lua` simulates joins during continuous movement, delayed entities, index reuse, disconnect, cleanup callbacks and gravity restoration.
@@ -36,8 +37,9 @@ Use a clean Sandbox session with one copy of the addon. The server and clients m
 11. **Camera** — At 90° and 180° roll, aim down sights, enter a vehicle, spectate and switch to an external camera. Verify that the FOV and viewmodel offsets survive and a second camera hook runs once per view.
 12. **Drawing** — Have a second player watch a tinted prop, NPC, driver and player switching weapons. Undo underwater. Check the dropped weapons, tint, fog and water in the following frames.
 13. **Performance** — Compare the four cases below. Repeat creation and undo 20 times, then check that copy counts return to zero.
-14. **Prop shadows** — Enable shadows and place two identical oil drums above sunlit ground on `gm_construct`. Keep one outside as a control. Move the other into a hull and turn the hull. Its shadow should follow the visible drum on surfaces that also show the control's shadow. Disable the drum's shadow, re-enable it and remove the hull. Check for a missing, doubled or lingering shadow at each step.
+14. **Prop shadows** — Enable shadows and place two oil drums on a raised, flat hull panel on `gm_construct`. Walk toward and away from the panel. Check that each drum has a soft contact shadow on the panel and that only the panel casts a shadow onto the ground below. Lift one drum, move it to the edge, rotate the panel, disable and re-enable shadow casting, then undo. Check for lingering or doubled shadows. The contact shadow approximates the prop's footprint and fades with height.
 15. **Prop lighting** — Repeat the oil drum comparison in a dim room. Check the top and sides of the drum before entry, inside the hull, after turning and after exit. They should respond to the light at the visible position even with shadow casting disabled. Apply a tint and a material override, then clear them. Watch for flicker or a second model. Props with a custom `RenderOverride` keep their own drawing code.
+16. **Physgun targeting** — From outside an open platform, aim horizontally at a resting drum with sky behind it. Press primary fire, lift the drum and release. Switch to the other drum and press immediately. Repeat from 110 and 350 units away, looking down toward the panel and standing on the panel. The first press should grab only the closest visible drum. Block the shot with a wall and check that a recent grab cannot bypass it or a denied pickup.
 
 ## Infinite Maps
 

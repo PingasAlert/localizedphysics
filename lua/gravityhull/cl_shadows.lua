@@ -11,6 +11,7 @@ end
 
 function GH.RemovePropShadow(data)
 	local model = data.shadow
+	data.deckShadow = nil
 	data.shadow, data.shadowGroup, data.shadowSlots, data.noShadow = nil, nil, nil, nil
 	if IsValid(model) then model:Remove() end
 end
@@ -53,8 +54,9 @@ local function geometry(model, prop)
 end
 
 function GH.UpdatePropShadow(prop, data)
-	-- Never reveal anything hidden before our render pass.
-	if not data.hidden[prop] or prop:GetClass() ~= "prop_physics" or prop:IsDormant()
+	-- The hidden room can leave the client's PVS while the hull is still
+	-- visible. Keep projecting the last known local pose in that case.
+	if not data.hidden[prop] or prop:GetClass() ~= "prop_physics" or data.S:IsDormant()
 		or prop:GetColor().a == 0 then
 		if data.shadow then GH.RemovePropShadow(data) end
 		return
@@ -88,7 +90,8 @@ function GH.UpdatePropShadow(prop, data)
 		model:SetAngles(ang)
 		changed = true
 	end
-	local disabled = prop:IsEffectActive(EF_NOSHADOW)
+	local deck = GH.DeckShadow(prop, data, pos, ang, changed or create)
+	local disabled = deck or prop:IsEffectActive(EF_NOSHADOW)
 	if create or disabled ~= data.noShadow then
 		data.noShadow = disabled
 		model:DrawShadow(not disabled)
