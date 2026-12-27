@@ -212,13 +212,22 @@ hooks.ShutDown()
 assert(not ghost.hidden and prop.hidden)
 print('PASS  camera and viewmodel transforms, seats, spectating, weapon switches, draw errors and visibility restoration')
 
--- A resting barrel's physical and visible poses differ. The effect still
--- draws its color pass once. Only the shadow belongs at the visible pose.
+-- A resting barrel's physical and visible poses differ. Give Source the
+-- visible pose for both lighting and shadows, with a single color pass.
 EF_NOSHADOW, RENDERMODE_NONE, RENDERGROUP_OPAQUE = 16, 10, 0
+RENDERGROUP_TRANSLUCENT = 1
 STUDIO_RENDER, STUDIO_SHADOWDEPTHTEXTURE = 1, 0x40000000
 bit = {band=function(a,b) return a & b end}
 function E:IsDormant() return self.dormant end
-function E:IsEffectActive(flag) assert(flag==EF_NOSHADOW) return self.noShadow end
+function E:IsEffectActive(flag) assert(flag==EF_NOSHADOW) return self.noShadow==true end
+function E:GetRenderGroup() return self.group or RENDERGROUP_OPAQUE end
+function E:SetRenderMode(value) self.mode=value end
+function E:SetColor(c) self.tint={r=c.r,g=c.g,b=c.b,a=c.a} end
+function E:GetMaterial() return self.material or '' end
+function E:SetMaterial(path) self.material=path end
+function E:GetMaterials() return {'drum_body','drum_lid'} end
+function E:GetSubMaterial(i) return self.sub[i] or '' end
+function E:SetSubMaterial(i,path) self.sub[i]=path end
 function E:GetModel() return self.model end
 function E:GetModelScale() return self.scale or 1 end
 function E:GetSkin() return self.skin or 0 end
@@ -229,17 +238,20 @@ function E:SetSkin(value) self.skin=value end
 function E:SetBodygroup(i,value) self[i]=value end
 function E:SetRealPos(pos) self.pos=pos end
 function E:SetAngles(angles) self.ang=angles end
-function E:CreateShadow() assert(not self.created) self.created=true end
+function E:DrawShadow(enabled) self.noShadow=not enabled end
+function E:CreateShadow() assert(not self.noShadow) self.created=true end
 function E:UpdateShadow() assert(self.created) self.updates=self.updates+1 end
-local live, allocated = 0, 0
+local live, allocated, unavailable = 0, 0, false
 function E:Remove()
 	assert(self.valid and self.kind=='shadow')
 	self.valid, live = false, live-1
 end
 function ClientsideModel(path, group)
-	assert(group==RENDERGROUP_OPAQUE and live==0, 'unexpected or duplicate shadow')
+	assert(live==0, 'duplicate visible model')
+	if unavailable then return nil end
 	local model = entity('shadow')
-	model.model, model.updates = path, 0
+	model.model, model.updates, model.group = path, 0, group
+	model.mode, model.tint, model.sub = 0, {r=255,g=255,b=255,a=255}, {}
 	function model:DrawModel(flags) self.draws, self.flags = self.draws+1, flags end
 	live, allocated = live+1, allocated+1
 	return model
@@ -247,6 +259,8 @@ end
 
 local barrel = entity('prop_physics',1005,10)
 barrel.model = 'models/props_c17/oildrum001.mdl'
+barrel.group, barrel.material = RENDERGROUP_TRANSLUCENT, 'models/debug/debugwhite'
+barrel.sub = {[1]='models/shiny'}
 barrel.GetAngles = function(self) return self.ang+root.ang end
 gh.GetUnwrappedPos = function(ent)
 	if ent~=barrel then return ent:GetRealPos() end
@@ -260,20 +274,23 @@ local function frame()
 	hooks.PostRender()
 	return binding.shadow
 end
+local function draw(model,flags)
+	if model.RenderOverride then model:RenderOverride(flags) else model:DrawModel(flags) end
+end
 hooks.RenderScene()
 local shadow = binding.shadow
 assert(barrel.hidden and shadow.created and shadow.SLIsGhost and not shadow.hidden)
-assert(shadow.model==barrel.model and live==1)
+assert(shadow.model==barrel.model and live==1 and not shadow.RenderOverride)
+assert(shadow.group==barrel.group and shadow.mode==barrel.mode)
+assert(shadow.tint.r==95 and shadow.tint.g==130 and shadow.tint.b==255 and shadow.tint.a==217)
+assert(shadow.material==barrel.material and shadow:GetSubMaterial(1)==barrel.sub[1])
 near(shadow.pos,Vector(15))
 near(shadow.ang,angle(190))
 near(barrel:GetRealPos(), Vector(1005))
 near(barrel:GetRealAngles(), angle(10))
 binding.effect:Render()
-shadow:RenderOverride(STUDIO_RENDER)
-assert(barrel.draws==1 and shadow.draws==0)
-local flags = STUDIO_RENDER + STUDIO_SHADOWDEPTHTEXTURE
-shadow:RenderOverride(flags)
-assert(shadow.draws==1 and shadow.flags==flags)
+draw(shadow,STUDIO_RENDER)
+assert(barrel.draws==0 and shadow.draws==1)
 hooks.PostRender()
 assert(not barrel.hidden and frame()==shadow and shadow.updates==0)
 root.ang = angle(90)
@@ -283,13 +300,55 @@ near(shadow.ang,angle(100))
 barrel.scale, barrel.skin, barrel[1] = 1.5, 2, 3
 assert(frame()==shadow and shadow.updates==2 and allocated==1)
 assert(shadow.scale==1.5 and shadow.skin==2 and shadow[1]==3)
+barrel.material, barrel.sub[1], barrel.sub[0] = '', nil, 'models/metal'
+barrel.mode, barrel.tint.r, barrel.tint.a = 4, 137, 191
+assert(frame()==shadow and shadow.mode==4 and shadow.tint.r==137 and shadow.tint.a==191)
+assert(shadow:GetMaterial()=='' and shadow:GetSubMaterial(1)=='' and shadow:GetSubMaterial(0)==barrel.sub[0])
+
+-- Disabling shadows must leave the lit color pass in the visible room.
+barrel.noShadow = true
+hooks.RenderScene()
+assert(binding.shadow==shadow and shadow.noShadow and not shadow.hidden)
+binding.effect:Render()
+draw(shadow,STUDIO_RENDER)
+assert(barrel.draws==0 and shadow.draws==2)
+hooks.PostRender()
+barrel.noShadow = false
+assert(frame()==shadow and not shadow.noShadow)
 barrel.model = 'models/props_c17/oildrum001_explosive.mdl'
 local replacement = frame()
 assert(not shadow.valid and replacement.model==barrel.model and replacement.created)
 assert(replacement.scale==1.5 and replacement.skin==2 and replacement[1]==3)
 
+-- Preserve custom renderers. The copy now contributes only shadow depth.
+barrel.RenderOverride = nop
+hooks.RenderScene()
+local custom = binding.shadow
+assert(custom.RenderOverride and barrel.RenderOverride==nop)
+binding.effect:Render()
+draw(custom,STUDIO_RENDER)
+assert(barrel.draws==1 and custom.draws==0)
+local flags = STUDIO_RENDER + STUDIO_SHADOWDEPTHTEXTURE
+draw(custom,flags)
+assert(custom.draws==1 and custom.flags==flags)
+hooks.PostRender()
+barrel.RenderOverride = nil
+assert(not frame().RenderOverride)
+barrel.group = RENDERGROUP_OPAQUE
+assert(frame().group==barrel.group and not custom.valid and live==1)
+
+-- Allocation failure must keep the original effect visible until retry.
+unavailable, barrel.model = true, 'models/props_c17/oildrum001.mdl'
+hooks.RenderScene()
+assert(not binding.shadow and live==0 and barrel.hidden)
+binding.effect:Render()
+assert(barrel.draws==2)
+hooks.PostRender()
+unavailable = false
+assert(IsValid(frame()) and live==1)
+
 for _,case in ipairs({
-	{barrel,'noShadow',true}, {barrel,'hidden',true}, {barrel,'mode',RENDERMODE_NONE},
+	{barrel,'hidden',true}, {barrel,'mode',RENDERMODE_NONE},
 	{barrel.tint,'a',0}, {barrel,'dormant',true}, {binding.effect,'valid',false},
 	{root,'valid',false}, {barrel,'kind','prop_ragdoll'}
 }) do
@@ -309,4 +368,4 @@ hooks.RenderScene()
 gh.DetachShipObject(barrel,false)
 assert(live==0 and not binding.shadow and not barrel.hidden and not binding.effect:Think())
 assert(frame()==nil and live==0 and prop.hidden)
-print('PASS  localized prop shadow pose, geometry, draw passes, reuse, visibility and cleanup')
+print('PASS  visible prop lighting pose, materials, shadow settings, overrides, fallback and cleanup')

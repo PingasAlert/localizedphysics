@@ -35,6 +35,8 @@ end
 function EFFECT:Render()
 	local ent, data = self.Ent, self.Binding
 	if not active(self) or not data.hidden[ent] then return end
+	-- Ordinary props already render in the visible room with native lighting.
+	if IsValid(data.shadow) and not data.shadow.RenderOverride then return end
 	if ent:IsPlayer() and not ent:Alive() then
 		GravHull.RestoreDrawing(data)
 		return

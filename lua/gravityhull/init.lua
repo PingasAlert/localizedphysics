@@ -1,7 +1,6 @@
 -- Keep the unwrapped traces across Lua refreshes. Placement and containment
 -- operate in physical coordinates, independently of the optional map module.
 local previous = GravHull
-if previous and previous.CleanupDrawing then previous.CleanupDrawing() end
 GravHull = {
 	TraceLine = previous and previous.TraceLine or util.TraceLine,
 	TraceHull = previous and previous.TraceHull or util.TraceHull

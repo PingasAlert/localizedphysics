@@ -12,7 +12,7 @@ The runner converts the GLua operators and comments used here in a temporary dir
 - `sync.lua` simulates clients joining during play. It checks a 72-object snapshot, delayed visibility, index reuse, a full update and undo during delivery.
 - `spatial.lua` checks both realms for same-tick movement, trigger flags, angles, cursor aim, trace length and sphere queries.
 - `tools.lua` checks dispatch, denied actions, rotated anchors, Wire Hydraulic endpoints, failed constraints and preservation of arguments and return values.
-- `views.lua` checks camera and viewmodel poses, weapons, seats, spectating, prop shadows and cleanup after drawing failures.
+- `views.lua` checks camera and viewmodel poses, weapons, seats, spectating, prop lighting and shadows, material overrides and cleanup after drawing failures.
 - `performance.lua` checks the optional sampling helper with simulated clocks.
 - `traces.lua` exercises repeated line, hull, entity and quick traces across seams, including corners, filters, reused output tables and moving hulls.
 - `repeat_sync.lua` simulates joins during continuous movement, delayed entities, index reuse, disconnect, cleanup callbacks and gravity restoration.
@@ -37,6 +37,7 @@ Use a clean Sandbox session with one copy of the addon. The server and clients m
 12. **Drawing** — Have a second player watch a tinted prop, NPC, driver and player switching weapons. Undo underwater. Check the dropped weapons, tint, fog and water in the following frames.
 13. **Performance** — Compare the four cases below. Repeat creation and undo 20 times, then check that copy counts return to zero.
 14. **Prop shadows** — Enable shadows and place two identical oil drums above sunlit ground on `gm_construct`. Keep one outside as a control. Move the other into a hull and turn the hull. Its shadow should follow the visible drum on surfaces that also show the control's shadow. Disable the drum's shadow, re-enable it and remove the hull. Check for a missing, doubled or lingering shadow at each step.
+15. **Prop lighting** — Repeat the oil drum comparison in a dim room. Check the top and sides of the drum before entry, inside the hull, after turning and after exit. They should respond to the light at the visible position even with shadow casting disabled. Apply a tint and a material override, then clear them. Watch for flicker or a second model. Props with a custom `RenderOverride` keep their own drawing code.
 
 ## Infinite Maps
 
