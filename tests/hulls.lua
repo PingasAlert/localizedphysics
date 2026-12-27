@@ -89,6 +89,16 @@ GravHull={SHIPS={},GHOSTS={},HULLS={},PHYSGHOSTS={},copyValues={},
  ConstrainedEntities=function(root) return {[root]=root} end
 }
 local gh=GravHull
+local modifiers={}
+duplicator={
+ RegisterEntityModifier=function(key,callback) modifiers[key]=callback end,
+ StoreEntityModifier=function(ent,key,settings)
+  ent.EntityMods=ent.EntityMods or {}
+  ent.EntityMods[key]=settings
+ end,
+ ClearEntityModifier=function(ent,key) if ent.EntityMods then ent.EntityMods[key]=nil end end
+}
+dofile('lua/gravityhull/sv_duplication.lua')
 dofile("lua/gravityhull/sv_lifecycle.lua")
 dofile("lua/gravityhull/sv_placement.lua")
 local root,wall=make(400,100,90),make(900,100,90)
@@ -209,6 +219,7 @@ end
 function prop:Remove()
  assert(not self.removed,'double removal')
  self.removed=true
+ hooks.GHCancelPaste(self)
  hooks.SLDestroyShip(self)
  hooks.GHForgetCollision(self)
  self.valid=false
@@ -217,6 +228,10 @@ prop.IsWorld=no
 prop.IsPlayer=no
 prop.IsNPC=no
 prop.IsVehicle=no
+prop.GetParent=noop
+prop.GetMoveParent=noop
+prop.GetVehicle=noop
+prop.GetChildren=function() return {} end
 prop.GetPhysicsAttacker=noop
 prop.GetOwner=noop
 prop.SetOwner=noop
@@ -490,6 +505,7 @@ local function flush()
  for _,fn in ipairs(old) do fn() end
 end
 sound={Play=noop}
+gamemode={Call=function(name) expect(name=='PlayerUse') return true end}
 do
  local ship,seat,outside=make(150,0),make(165,0),make(170,0)
  local passenger=playerObject()
@@ -548,6 +564,139 @@ do
  empty()
 end
 print('PASS  replacement panels, hinge changes, re-welds, seat denial, delayed use, zero gravity, freeze and death')
+
+-- Both duplicators copy EntityMods before creating constraints. Only AD2's
+-- queued path can yield between the modifier and the last constraint.
+do
+ local key='GravityHullDesignator'
+ local apply=assert(modifiers[key])
+ local oldGM=gamemode
+ local owner=playerObject()
+ local tool={Allowed=yes}
+ local allow,messages,checks=true,0,0
+ owner.GetTool=function(_,mode) expect(mode=='localphysics'); return tool end
+ owner.ChatPrint=function() messages=messages+1 end
+ gamemode={Call=function(name,who,tr,mode,obj,button)
+  expect(name=='CanTool' and who==owner and mode=='localphysics' and obj==tool and button==1)
+  expect(IsValid(tr.Entity) and tr.Hit and near(tr.HitNormal:Length(),1))
+  checks=checks+1
+  return allow
+ end}
+ tick=tick+1
+ local original,wall=make(300,0),make(325,0)
+ weld(original,wall)
+ original.EntityMods={other=true}
+ -- The fixture normally models yaw only. Give the hidden room one
+ -- tilted frame whose world up lies along the original prop's local X.
+ local transform,tilt=WorldToLocal,37
+ original.AlignAngles=function() return tilt end
+ WorldToLocal=function(v,a,origin,angle)
+  if origin==vector_origin and angle==tilt and v.x==0 and v.y==0 and v.z==1 then
+   return Vector(1,0,0),0
+  end
+  return transform(v,a,origin,angle)
+ end
+ gh.RegisterHull(original,47,0)
+ expect(gh.UpdateHull(original,1))
+ WorldToLocal=transform
+ local saved=assert(original.EntityMods[key])
+ expect(saved.X==1 and saved.Y==0 and saved.Z==0)
+ expect(saved.Contraption and saved.Gravity==0 and saved.FloorDist==47)
+ expect(not wall.EntityMods and original.Ghost.DoNotDuplicate and wall.Ghost.DoNotDuplicate)
+ for _,value in pairs(saved) do expect(type(value)=='number' or type(value)=='boolean') end
+ local function paste(root,changes)
+  local data={}
+  for k,v in pairs(saved) do data[k]=v end
+  for k,v in pairs(changes or {}) do data[k]=v end
+  root.EntityMods={other=true,[key]=data}
+  apply(owner,root,data)
+  return data
+ end
+ gh.UnHull(original)
+ expect(original.EntityMods.other and not original.EntityMods[key])
+ empty()
+
+ local root,part,door=make(500,0),make(530,0),make(540,0)
+ local job={Player=owner,CreatedEntities={}}
+ hooks.GHQueuePaste(owner,job)
+ job.CreatedEntities[17],job.CreatedEntities[4],job.CreatedEntities[7]=root,part,door
+ local data=paste(root)
+ apply(owner,root,data)
+ flush()
+ expect(not root.Ghost and not gh.SHIPS[root])
+
+ -- The same player's stock paste must not wait for the queued build.
+ local single,extra=make(800,0,90),make(800,20)
+ paste(single,{Contraption=false,Gravity=200})
+ local align=single.AlignAngles
+ local oldAngle=mt.Angle
+ mt.Angle=function(v) if near(v.y,1) then return 90 end return 0 end
+ single.AlignAngles=function(self,from,to)
+  expect(from==90 and to==0,'the chosen floor did not rotate on paste')
+  return align(self,from,to)
+ end
+ weld(single,extra)
+ flush()
+ mt.Angle=oldAngle
+ expect(gh.SHIPS[single].Gravity==200 and not gh.SHIPS[single].Contraption and not extra.Ghost)
+ single:Remove()
+ empty()
+ weld(root,part)
+ local constraint=root.Constraints[1]
+ link(root,door)
+ table.insert(root.Constraints,constraint)
+ door.phys.GetMass=function() return 55 end
+ door.phys.IsMoveable=yes
+ hooks.GHFinishPaste({job},1)
+ hooks.GHFinishPaste({job},1)
+ flush()
+ expect(checks==2 and messages==0 and table.Count(gh.SHIPS)==1)
+ local hull=gh.SHIPS[root]
+ expect(hull.Gravity==0 and hull.FloorDist==47 and hull.Contraption and hull.Hull[part]==part)
+ expect(root.Ghost.DoNotDuplicate and part.Ghost.DoNotDuplicate and door.SLMyGhost.DoNotDuplicate)
+ expect(root.EntityMods.other and root.EntityMods[key] and not part.EntityMods and not door.EntityMods)
+ expect(table.Count(gh.GHOSTS)==2 and table.Count(gh.PHYSGHOSTS)==1)
+ root:Remove()
+ expect(not door.SLMyGhost and not next(gh.PHYSGHOSTS))
+ empty()
+
+ -- Invalid input, permission failures, undo, cleanup and failed placement
+ -- must not create a delayed hull or leave a stale modifier behind.
+ for _,bad in ipairs({{Version=2},{Gravity=0/0},{FloorDist=301},{Contraption=1},{X=0},{X=math.huge}}) do
+  local invalid=make()
+  paste(invalid,bad)
+  flush()
+  expect(not invalid.EntityMods[key] and invalid.EntityMods.other and checks==2)
+ end
+ allow=false
+ local denied=make()
+ paste(denied)
+ flush()
+ expect(not denied.EntityMods[key] and messages==1)
+ allow,tool.Allowed=true,no
+ paste(make())
+ flush()
+ tool.Allowed=yes
+ expect(messages==2 and checks==3)
+ local removed=make()
+ paste(removed)
+ removed:Remove()
+ flush()
+ paste(make())
+ hooks.GHClearPastes()
+ flush()
+ expect(checks==3)
+ blocked=true
+ local failed=make()
+ paste(failed)
+ flush()
+ blocked=false
+ expect(messages==3 and not failed.EntityMods[key] and failed.valid)
+ gamemode=oldGM
+ empty()
+ tick=tick+1
+end
+print('PASS  stock and queued pastes, floor rotation, permissions, rollback, cancel and undo')
 
 -- A bad bone in a ragdoll does not keep the other bones from syncing.
 do
@@ -657,6 +806,75 @@ do
  empty()
 end
 print('PASS  ragdoll bones, mass, sleep, collisions, pickup, freeze, drop and disconnect')
+
+-- Exercise the actual tool value, placement and transfers. GMod treats a
+-- multiplier of zero as the engine default, so 0% must stay slightly positive.
+do
+ local previous=TOOL.GetClientNumber
+ for _,percent in ipairs({0,100,200}) do
+  tick=tick+1
+  local ship,passenger,npc,loose=make(650,0),playerObject(),make(675,0),make(660,0)
+  TOOL.GetClientNumber=function(_,name) return name=='gravity' and percent or 0 end
+  expect(TOOL:LeftClick({Entity=ship}))
+  expect(gh.SHIPS[ship].Gravity==percent)
+  npc.kind='npc_citizen'
+  npc.IsNPC=yes
+  npc.OBBCenter=passenger.OBBCenter
+  npc.SetLocalVelocity=noop
+  loose.phys.GetVelocity=prop.GetVelocity
+  loose.phys.SetVelocity=noop
+  for _,ent in ipairs({npc,loose}) do
+   ent.SetGravity=function() error('player multiplier applied to '..ent:GetClass()) end
+   ent.phys.EnableGravity=function() error('unexpected gravity toggle for '..ent:GetClass()) end
+  end
+  for _,ent in ipairs({passenger,npc,loose}) do
+   expect(gh.ShipEat(ship,ent) and ent.InShip==ship)
+  end
+  if percent==0 then
+   expect(passenger.gravity>0 and passenger.gravity<0.0001)
+  else
+   expect(near(passenger.gravity,percent/100))
+  end
+  expect(near(passenger.GHGravityBefore,0.7) and not npc.GHGravityBefore and not loose.GHGravityBefore)
+  for _,ent in ipairs({passenger,npc,loose}) do
+   gh.ShipSpit(ship,ent)
+   expect(not ent.InShip and not ent.GHGravityBefore)
+  end
+  expect(near(passenger.gravity,0.7))
+  actions[#actions]()
+  empty()
+ end
+ TOOL.GetClientNumber=previous
+end
+print('PASS  player gravity at 0%, 100% and 200%, prior gravity restored, NPCs and props unchanged')
+
+-- Preserve credit only for RPGs whose owner we temporarily cleared. Other
+-- addons may put identically named fields on their own weapons or projectiles.
+do
+ local owner,rocket,other=playerObject(),make(),make()
+ local credit,changes=nil,0
+ local dmg={GetInflictor=function(self) return self.source end,
+  SetAttacker=function(_,ent) credit=ent; changes=changes+1 end,
+  SetInflictor=function() error('unexpected inflictor rewrite') end}
+ rocket.GetOwner=function(self) return self.owner end
+ rocket.SetOwner=function(self,ent) self.owner=ent end
+ rocket.owner,rocket.InShip=owner,make()
+ gh.Transition.rpg_missile(rocket)
+ expect(not IsValid(rocket.owner) and gh.ROCKETHAX[rocket]==owner)
+ other.Attacker,other.Inflictor=owner,rocket
+ dmg.source=other
+ hooks.SLInflictorFix(nil,dmg)
+ expect(changes==0)
+ dmg.source=rocket
+ hooks.SLInflictorFix(nil,dmg)
+ expect(changes==1 and credit==owner)
+ rocket.InShip=nil
+ gh.Transition.rpg_missile(rocket)
+ expect(rocket.owner==owner and not gh.ROCKETHAX[rocket])
+ hooks.SLInflictorFix(nil,dmg)
+ expect(changes==1)
+end
+print('PASS  guided RPG owner credit and isolation of unrelated damage')
 
 -- Count actual work performed by the hooks under a fixed simulated load.
 -- No synthetic wall-clock numbers are treated as game frame or tick times.
@@ -769,3 +987,101 @@ do
  empty()
 end
 print('PASS  aiming and leaving a moving hull in a nonzero repeat cell')
+
+-- Simulate a framework that attaches passenger pods to a vehicle, switches
+-- seats via the stock hooks and can finish an old exit after the new entry.
+do
+ local ship,chassis,mount,pod=make(400,0),make(420,0),make(422,0),make(423,0)
+ local otherSeat=make(100,0)
+ local driver,passenger,gunner=playerObject(),playerObject(),playerObject()
+ local oldPlayers=player
+ player={GetAll=function() return {driver,passenger,gunner} end}
+ local seats={[driver]=chassis,[passenger]=pod,[gunner]=chassis}
+ for ply in pairs(seats) do
+  ply.InVehicle=function(self) return IsValid(seats[self]) end
+  ply.GetVehicle=function(self) return seats[self] end
+ end
+ local driverPos,passengerPos=driver.pos,passenger.pos
+ chassis.IsVehicle,pod.IsVehicle,otherSeat.IsVehicle=yes,yes,yes
+ chassis.phys.GetVelocity,chassis.phys.SetVelocity=prop.GetVelocity,noop
+ chassis.GetChildren=function() return {mount} end
+ chassis.GetDriver=function() return driver end
+ mount.GetParent=function() return chassis end
+ pod.GetMoveParent=function() return mount end
+ local data=gh.RegisterHull(ship,0,200)
+ expect(gh.UpdateHull(ship,0))
+ expect(gh.ShipEat(ship,chassis))
+ expect(not pod.InShip and passenger.InShip==ship and driver.InShip==ship and gunner.InShip==ship)
+ expect(passenger.pos==passengerPos and driver.pos==driverPos and near(passenger.gravity,2))
+ seats[passenger]=otherSeat
+ hooks.SLVehicleEnterFix(passenger,otherSeat)
+ hooks.SLVehicleFix(passenger,pod)
+ expect(not passenger.InShip and near(passenger.gravity,0.7) and not data.Contents[passenger])
+ seats[passenger]=pod
+ hooks.SLVehicleEnterFix(passenger,pod)
+ hooks.SLVehicleFix(passenger,otherSeat)
+ expect(passenger.InShip==ship and near(passenger.GHGravityBefore,0.7))
+ seats[passenger]=nil
+ hooks.SLVehicleFix(passenger,pod)
+ expect(passenger.InShip==ship and passenger.pos==passengerPos)
+ seats[passenger]=pod
+ hooks.SLVehicleEnterFix(passenger,pod)
+ gh.ShipSpit(ship,chassis,nil,true,true,true)
+ expect(near(chassis.pos.x,420))
+ for ply in pairs(seats) do
+  expect(not ply.InShip and not data.Contents[ply] and near(ply.gravity,0.7))
+ end
+ -- A malformed parent chain must terminate without inventing membership.
+ mount.GetParent=function() return pod end
+ hooks.SLVehicleEnterFix(passenger,pod)
+ expect(not passenger.InShip and passenger.pos==passengerPos)
+ gh.UnHull(ship)
+ player=oldPlayers
+ empty()
+end
+print('PASS  parented seats, multi-role vehicles, overlapping seat switches and gravity recovery')
+
+-- A third-party PlayerUse hook can deny use, or choose a passenger pod
+-- itself. Neither case should cause a second activation from the command.
+do
+ local ship,seat,passenger=make(150,0),make(155,0),playerObject()
+ gh.RegisterHull(ship)
+ expect(gh.UpdateHull(ship,0) and gh.ShipEat(ship,passenger))
+ seat.IsVehicle,seat.GetDriver=yes,noop
+ local oldGamemode,used,checks=gamemode,0,0
+ passenger.GetEyeTrace=function(self) return {Entity=seat,HitPos=self.pos} end
+ passenger.EnterVehicle=function() used=used+1 end
+ local chassis=make(155,0)
+ seat.GetMoveParent=function() return chassis end
+ seat.GetOwner=seat.GetMoveParent
+ chassis.InShip=ship
+ hooks.SLSpawn(seat)
+ gamemode={Call=function() checks=checks+1 end}
+ commands.sl_external_use(passenger)
+ flush()
+ expect(not seat.InShip and used==0 and checks==0)
+ chassis.InShip=nil
+ commands.sl_external_use(passenger)
+ chassis.InShip=ship
+ flush()
+ expect(used==0 and checks==1 and passenger.InShip==ship)
+ chassis.InShip=nil
+ checks=0
+ gamemode={Call=function(name,ply,ent)
+  expect(name=='PlayerUse' and ply==passenger and ent==seat)
+  checks=checks+1
+  if checks==1 then return false end
+  ply.InVehicle=yes
+  hooks.SLVehicleEnterFix(ply,seat)
+ end}
+ commands.sl_external_use(passenger)
+ flush()
+ expect(used==0 and checks==1 and passenger.InShip==ship)
+ commands.sl_external_use(passenger)
+ flush()
+ expect(used==0 and checks==2 and not passenger.InShip and near(passenger.gravity,0.7))
+ gamemode=oldGamemode
+ gh.UnHull(ship)
+ empty()
+end
+print('PASS  external use honors denial and framework seat selection')

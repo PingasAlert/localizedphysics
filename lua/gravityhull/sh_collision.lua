@@ -57,7 +57,7 @@ end)
 hook.Add("ShouldCollide", "SLShipCollide", function(a, b)
 	local first, second = members[a], members[b]
 	if not first and not second then return end
-	if a:IsWorld() or b:IsWorld() or a == GH.BulletGhost or b == GH.BulletGhost then return end
+	if a:IsWorld() or b:IsWorld() then return end
 	if not first or not second or first.root ~= second.root then return false end
 	-- Let the engine resolve occupants against their own floor and each other.
 	if first.isHull and second.isHull then return false end

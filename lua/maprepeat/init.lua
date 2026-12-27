@@ -1,5 +1,20 @@
--- Loading a file must not change ordinary-map behavior. Build the two realms
--- in the same order and only publish their hooks once the snapshot is ready.
+-- Addons such as StormFox 2 save util.TraceHull during autorun. Let those
+-- references follow the current map after synchronization. Calls made before
+-- activation or after shutdown go straight to the original function.
+local nativeHull = util.TraceHull
+local function dispatchHull(query)
+	local map = MapRepeat
+	if map and map.Installed then return map.TraceHull(query) end
+	return nativeHull(query)
+end
+util.TraceHull = dispatchHull
+local function releaseHull()
+	if util.TraceHull == dispatchHull then util.TraceHull = nativeHull end
+	hook.Remove("InitPostEntity", "MR_TraceReady")
+end
+hook.Add("InitPostEntity", "MR_TraceReady", releaseHull)
+
+-- Only publish the map hooks once the snapshot is ready.
 local keys = {"left", "right", "top", "bottom", "down", "up"}
 local function validBounds(bounds)
 	if type(bounds) ~= "table" then return false end
@@ -13,10 +28,12 @@ end
 
 local function activate(bounds, seed)
 	if not validBounds(bounds) then return end
+	-- InitPostEntity hooks can run in either order on the server.
+	releaseHull()
 	if MapRepeat then MapRepeat.Shutdown() end
 	local map = {
 		Sync = bounds, Cells = {}, CelledEnts = {}, RGen = {},
-		Transition = {}, PosWrap = 0
+		Transition = {}, PosWrap = 0, NativeHull = nativeHull
 	}
 	local hooks, cleanup = {}, {}
 	function map.AddHook(event, id, fn)

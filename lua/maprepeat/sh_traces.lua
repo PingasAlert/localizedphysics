@@ -29,7 +29,7 @@ local function copy(v)
 	return Vector(v.x, v.y, v.z)
 end
 
-local hull, entity = util.TraceHull, util.TraceEntity
+local hull, entity = MR.NativeHull or util.TraceHull, util.TraceEntity
 local zero = Vector(0, 0, 0)
 
 -- Intersect the motion of a box with one axis of one cell. Expand the
@@ -168,7 +168,12 @@ function MR.TraceLine(spec)
 	return trace(GH.TraceLine, spec)
 end
 
-MR.Override(util, "TraceHull", function(spec) return trace(hull, spec, spec.mins, spec.maxs) end)
+function MR.TraceHull(spec)
+	return trace(hull, spec, spec.mins, spec.maxs)
+end
+-- Preserve a later addon's wrapper around the startup dispatcher. Wrapping
+-- it again would apply the cell transform and filter twice.
+if util.TraceHull == hull then MR.Override(util, "TraceHull", MR.TraceHull) end
 if entity then
 	MR.Override(util, "TraceEntity", function(spec, ent)
 		local mins, maxs

@@ -8,28 +8,31 @@ table.Merge(TOOL,{
 		contraption = 1,
 	}
 })
+local instructions = "Left-click a physics prop to create a hull. Right-click a hull panel to remove it."
+local gravityHelp = "Player gravity only. 0% gives near-zero gravity, 100% is normal and 200% is double. NPCs and props keep their own gravity."
 if CLIENT then
 	language.Add("Tool.localphysics.name", "Gravity Hull Designator")
-	language.Add("Tool.localphysics.desc", "Create a local physics system for a ship or building so that you can walk around inside regardless of its movement or angles.")
-	language.Add("Tool.localphysics.0", "Fire at a prop or entity to create a local physics system. Right click at a prop to remove the system.")
+	language.Add("Tool.localphysics.desc", "Walk inside a ship or room as it moves and rotates.")
+	language.Add("Tool.localphysics.0", instructions)
 	language.Add("Hint_ghd", "Check your chatbox for instructions.")
 else
 	concommand.Add("ghd_help",function(p)
-		p:SendHint("ghd",0)
-		p:ChatPrint("Use this tool on any surface to create the physics system.")
-		p:ChatPrint("Notice that you will stay relative to the object, including when nocliping and walking.")
-		p:ChatPrint("Change the Gravity Percentage slider to define how much gravity pulls on players, NPCs and objects. This version works for NPCs as well!")
+		if not IsValid(p) then return end
+		if p.SendHint then p:SendHint("ghd",0) end
+		p:ChatPrint(instructions)
+		p:ChatPrint("Choose your settings before creating a hull. Remove and recreate it to change them.")
+		p:ChatPrint(gravityHelp)
 	end)
 end
 function TOOL.BuildCPanel(cp)
 	cp:AddControl("Header",{Text = "#Tool.localphysics.name", Description = "#Tool.localphysics.desc"})
-	cp:AddControl("Slider",{Label = "Vertical Protrusion Factor", Description = "The minimum distance from the floor that walls or a ceiling is required to keep entities inside the hull.",
+	cp:AddControl("Slider",{Label = "Open floor height", Description = "Height above the floor, in units, that counts as inside even without a wall or ceiling.",
 	                        Type = "Integer", Min = 0, Max = 300, Command = "localphysics_floordist"})
-	cp:AddControl("Checkbox",{Label = "Hit Surface Defines Floor", Description = "If checked, the surface shot by the tool will determine which way 'up' is. Otherwise it counts up as up, meaning your camera will be straight on a diagonal surface.",
+	cp:AddControl("Checkbox",{Label = "Use clicked surface as floor", Description = "Use the surface you click to set the hull's up direction. Uncheck to use world up at creation.",
 							  Command = "localphysics_gravnormal"})
-		cp:AddControl("Checkbox",{Label = "Apply to entire contraption", Description = "If checked, the hull will be applied to the entire contraption. Otherwise, it will only apply to the entity you click.",
+	cp:AddControl("Checkbox",{Label = "Apply to entire contraption", Description = "Include connected parts. Uncheck to use only the prop you click.",
 							  Command = "localphysics_contraption"})
-	cp:AddControl("Slider",{Label = "Gravity Percentage", Description = "The percentage of normal gravity to apply to players and objects inside. Works with players and other objects! Works for NPCs.",
+	cp:AddControl("Slider",{Label = "Player gravity (%)", Description = gravityHelp,
 							Type = "Integer", Min = 0, Max = 500, Command = "localphysics_gravity"})
 	cp:AddControl("Button",{Label = "Help", Description = "Brief help/FAQ", Command = "ghd_help"})
 end

@@ -90,20 +90,44 @@ end)
 -- Name: sl_external_use
 -- Desc: Sent by the client to use an object while inside a hull
 ------------------------------------------------------------------------------------------
+local function movementParent(ent)
+	local parent = ent:GetMoveParent()
+	return IsValid(parent) and parent or ent:GetParent()
+end
+
+-- A parented pod moves with the chassis and has no independent InShip
+-- entry. Resolve it the same way for use, entry and vehicle transfers.
+local function parentHull(ent, changed)
+	local seen, follows = {}, false
+	while IsValid(ent) and not seen[ent] do
+		seen[ent] = true
+		if ent == changed then follows = true end
+		if ent.InShip then return ent.InShip, follows end
+		ent = movementParent(ent)
+	end
+	return nil, follows
+end
+
 concommand.Add("sl_external_use",function(p)
 	if not IsValid(p) or not p:Alive() or p:InVehicle() or not GH.SHIPS[p.InShip] then return end
+	p.GHSeatRequest = nil
 	local tr = p:GetEyeTrace()
-	if tr and IsValid(tr.Entity) and p:GetPos():Distance(tr.HitPos) < 140 and tr.Entity.InShip ~= p.InShip then
-		local e = tr.Entity
+	if tr and IsValid(tr.Entity) and p:GetPos():Distance(tr.HitPos) < 140 and parentHull(tr.Entity) ~= p.InShip then
+		local e, root = tr.Entity, p.InShip
+		-- External use bypasses the engine's normal use trace. Give seat
+		-- selectors and protection hooks their opportunity to handle it.
+		if gamemode.Call("PlayerUse", p, e) == false then return end
+		if not IsValid(p) or not p:Alive() or p:InVehicle() or p.InShip ~= root
+			or not GH.SHIPS[root] or not IsValid(e) or parentHull(e) == root then return end
 		if e:IsVehicle() then
-			local root, request = p.InShip, {}
+			local request = {}
 			local data = GH.SHIPS[root]
 			p.GHSeatRequest = request
 			timer.Simple(0.2, function()
 				if not IsValid(p) or p.GHSeatRequest ~= request then return end
 				p.GHSeatRequest = nil
 				if not p:Alive() or p:InVehicle() or p.InShip ~= root or data.Closing or GH.SHIPS[root] ~= data
-					or not IsValid(e) or not e:IsVehicle() or e.InShip == root or IsValid(e:GetDriver()) then return end
+					or not IsValid(e) or not e:IsVehicle() or parentHull(e) == root or IsValid(e:GetDriver()) then return end
 				local aim = p:GetEyeTrace()
 				if aim and aim.Entity == e and p:GetPos():Distance(aim.HitPos) < 140 then p:EnterVehicle(e) end
 			end)
@@ -112,7 +136,7 @@ concommand.Add("sl_external_use",function(p)
 		else
 			e:Fire("Use","1",0)
 		end
-		sound.Play("common/wpn_select.wav",e:GetPos(),60,100)
+		if IsValid(e) then sound.Play("common/wpn_select.wav",e:GetPos(),60,100) end
 	end
 end)
 ------------------------------------------------------------------------------------------
@@ -137,7 +161,6 @@ function GH.Transition:rpg_missile() -- RPG's aiming is broken with hulls, overr
 	if IsValid(ply) and (ply.InShip or self.InShip) then
 		GH.ROCKETHAX[self] = ply
 		self:SetOwner(NULL) -- Disable the red-dot aiming
-		self.Attacker = ply
 	else
 		GH.ROCKETHAX[self] = nil
 		self:SetOwner(ply)
@@ -197,7 +220,6 @@ function GH.ShipEat(e,p,nm)
 			if IsValid(p.RocketHax) then
 				GH.ROCKETHAX[p.RocketHax] = p
 				p.RocketHax:SetOwner(NULL) -- Disables rocket aiming
-				p.RocketHax.Attacker = p
 			end
 		elseif p:IsNPC() then
 			p:SetRealPos(g:RealLocalToWorld(e:RealWorldToLocal(p:GetRealPos()+p:OBBCenter()))-p:OBBCenter())
@@ -247,7 +269,7 @@ function GH.ShipEat(e,p,nm)
 		end
 	end
 	GH.ShipObject(p,true,false,e,g)
-	if p:IsVehicle() then GH.SyncDriver(p:GetDriver(), p) end
+	GH.SyncSeats(p)
 	if GH.Transition[p:GetClass()] then GH.Transition[p:GetClass()](p,e,g,oldpos,oldang) end
 	hook.Call("EnterShip",nil,p,e,g,oldpos,oldang)
 	return true
@@ -349,7 +371,7 @@ function GH.ShipSpit(e,p,nm,nog,nt,noTransfer)
 			end
 		end
 	end
-	if p:IsVehicle() then GH.SyncDriver(p:GetDriver(), p) end
+	GH.SyncSeats(p)
 	if GH.Transition[p:GetClass()] then GH.Transition[p:GetClass()](p,g,e,oldpos,oldang) end
 	hook.Call("ExitShip",nil,p,e,g,oldpos,oldang)
 end
@@ -427,6 +449,7 @@ function GH.PhysGhost(root, prop)
 	if creating then
 		proxy = ents.Create(GH.IsRagdoll(prop) and "prop_ragdoll" or "prop_physics")
 		if not IsValid(proxy) then return {}, "Could not allocate a moving-part copy." end
+		proxy.DoNotDuplicate = true
 		-- Publish ownership before Spawn so even a failed spawn can be undone.
 		proxy.SLIsGhost, proxy.GHProxyRoot = true, root
 		GH.PHYSGHOSTS[prop], prop.SLMyGhost, proxy.SLMyGhost = proxy, proxy, prop
@@ -621,11 +644,12 @@ hook.Add("SetupPlayerVisibility", "SLShipVis", function(ply, viewEntity)
 		runUpdate(data, "visibility", extendVisibility, view, anchor, position, root, data)
 	end
 end)
---BULLET INFLICTOR FIXES
-hook.Add("EntityTakeDamage","SLInflictorFix",function(ent,dmg)
-	local inf = dmg:GetInflictor()
-	if inf.Inflictor then dmg:SetInflictor(inf.Inflictor) end
-	if inf.Attacker then dmg:SetAttacker(inf.Attacker) end
+-- Only our guided RPGs need owner credit while their engine owner is cleared.
+-- Other addons may use Attacker or Inflictor fields for unrelated purposes.
+hook.Add("EntityTakeDamage","SLInflictorFix",function(_, dmg)
+	if not next(GH.ROCKETHAX) then return end
+	local owner = GH.ROCKETHAX[dmg:GetInflictor()]
+	if IsValid(owner) then dmg:SetAttacker(owner) end
 end)
 local nexttick = 0
 local numticks = 0
@@ -637,7 +661,7 @@ local ignore_in_contraption = kv_swap{
 -- Desc: return whether an entity is even a cantidate for being put in a ship the normal way.
 ------------------------------------------------------------------------------------------
 function GH.ShouldEat(ent,p,data)
-	return !(!IsValid(p) or IsValid(p.InShip) or IsValid(p.MyShip) or data.Hull[p] or data.Welds[p] or p:IsWorld() or p.SLIsGhost or (data.LastTick and data.LastTick[p] == numticks) or p == GH.BulletGhost or
+	return !(!IsValid(p) or IsValid(p.InShip) or IsValid(p.MyShip) or data.Hull[p] or data.Welds[p] or p:IsWorld() or p.SLIsGhost or (data.LastTick and data.LastTick[p] == numticks) or
 			p:GetMoveType() == MOVETYPE_NONE or !p:GetPhysicsObject():IsValid() or p:GetPhysicsObject():IsAsleep() or !p:GetPhysicsObject():IsMoveable() or IsValid(p:GetParent()) or
 			(p:IsPlayer() and (not p:Alive() or p:InVehicle())))
 end
@@ -678,7 +702,7 @@ end
 -- Desc: Spit an object out of a ship if it's not inside the hull boundaries.
 ------------------------------------------------------------------------------------------
 function GH.TrySpit(k,ent,p,data)
-	if IsValid(p) and p.InShip == ent and !p.SLIsGhost and p != GH.BulletGhost then
+	if IsValid(p) and p.InShip == ent and !p.SLIsGhost then
 		if p:IsPlayer() and !p:Alive() then
 			GH.ShipSpit(ent,p,nil,true,true,true)
 		elseif p:IsPlayer() and p:InVehicle() then
@@ -894,6 +918,7 @@ xpcall(function()
 		ply.RocketHax = ent
 	end
 	if MapRepeat then MapRepeat.AssignSpawn(ent, ply) end
+	if ent:IsVehicle() and IsValid(movementParent(ent)) then return end
 	if IsValid(ply) and GH.SHIPS[ply.InShip or ply.MyShip] then
 		local ship = (ply.InShip or ply.MyShip)
 		if not IsValid(GH.SHIPS[ship].MainGhost) then return end
@@ -923,16 +948,37 @@ end)
 ------------------------------------------------------------------------------------------
 -- Permission checks can fail. Change membership only after a seat change
 -- succeeds, or when the occupied seat itself crosses a hull boundary.
-function GH.SyncDriver(ply, car)
-	if not IsValid(ply) or not ply:IsPlayer() or not IsValid(car) then return end
+local function syncOccupant(ply, root)
 	GH.CancelPlayerMove(ply)
-	local root = car.InShip
 	if ply.InShip == root then return end
 	if ply.InShip then GH.ShipSpit(ply.InShip, ply, true, true, true, true) end
 	if root and ply:Alive() then GH.ShipEat(root, ply, true) end
 end
+
+function GH.SyncDriver(ply, car)
+	if not IsValid(ply) or not ply:IsPlayer() or not IsValid(car) then return end
+	syncOccupant(ply, parentHull(car))
+end
+
+function GH.SyncSeats(ent)
+	if not IsValid(ent) or ent:IsPlayer() or (not ent:IsVehicle() and #ent:GetChildren() == 0) then return end
+	-- Include non-driver roles and nested passenger seats. Only walk occupied
+	-- seats when a vehicle or parent enters or leaves, never every tick.
+	for _, ply in ipairs(player.GetAll()) do
+		local seat = ply:GetVehicle()
+		if IsValid(seat) then
+			local root, follows = parentHull(seat, ent)
+			if follows then syncOccupant(ply, root) end
+		end
+	end
+end
 hook.Add("PlayerEnteredVehicle", "SLVehicleEnterFix", GH.SyncDriver)
-hook.Add("PlayerLeaveVehicle", "SLVehicleFix", GH.SyncDriver)
+hook.Add("PlayerLeaveVehicle", "SLVehicleFix", function(ply, car)
+	if not IsValid(ply) then return end
+	-- A switch can enter the new seat before this hook runs for the old one.
+	local current = ply:GetVehicle()
+	GH.SyncDriver(ply, IsValid(current) and current or car)
+end)
 ------------------------------------------------------------------------------------------
 -- Name: SLDeath
 -- Desc: Remove dead players from ships

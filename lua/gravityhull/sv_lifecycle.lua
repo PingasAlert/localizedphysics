@@ -84,6 +84,7 @@ function GH.UnHull(root)
 	local data = GH.SHIPS[root]
 	if not data or data.Closing then return end
 	data.Closing = true
+	GH.ClearHullModifier(root)
 	for obj in pairs(data.Contents) do
 		if IsValid(obj) and obj.InShip == root then
 			if IsValid(root) and IsValid(data.MainGhost) then

@@ -174,3 +174,47 @@ assert(constraint.Weld(proxy, ghost, 0, 0) == "weld")
 assert(not real.InShip and not companion.InShip and not GH.PHYSGHOSTS[real])
 assert(transfers == 6)
 print("PASS  tool dispatch, denied actions, rotated anchors, argument and return preservation, constraint rollback")
+
+-- Wire Hydraulic takes two local bone anchors through the stock tool API.
+-- Its fixed option builds an Elastic and a Slider from the same endpoints.
+do
+	local first, second = entity({InShip=root}), entity({InShip=root})
+	local a, b = entity({SLIsGhost=true, SLMyGhost=first}), entity({SLIsGhost=true, SLMyGhost=second})
+	GH.PHYSGHOSTS[first], GH.PHYSGHOSTS[second] = a, b
+	local otherPhys = entity()
+	function otherPhys:WorldToLocal(x) return x - 1020 end
+	function otherPhys:LocalToWorld(x) return x + 1020 end
+	function first:GetPhysicsObjectNum(i) assert(i == 2) return phys end
+	function second:GetPhysicsObjectNum(i) assert(i == 4) return otherPhys end
+	local objects = {}
+	tool = {Objects=objects}
+	function tool:SetObject(i, ent, pos, obj, bone, normal)
+		objects[i] = {Ent=ent, Phys=obj, Pos=obj:WorldToLocal(pos), Bone=bone, Normal=obj:WorldToLocal(pos+normal)}
+	end
+	function tool:GetPos(i) return objects[i].Phys:LocalToWorld(objects[i].Pos) end
+	function tool:GetNormal(i) return objects[i].Phys:LocalToWorld(objects[i].Normal)-self:GetPos(i) end
+	local function endpoint(i, copy, actual, bone, offset, normal)
+		trace = {Entity=copy, HitPos=root.x-offset, PhysicsBone=bone, HitNormal=normal}
+		local hit = weapon:DoToolTrace()
+		assert(hit.Entity == actual)
+		local obj = hit.Entity:GetPhysicsObjectNum(hit.PhysicsBone)
+		tool:SetObject(i, hit.Entity, hit.HitPos, obj, hit.PhysicsBone, hit.HitNormal)
+		assert(tool:GetPos(i) == root.x-offset and tool:GetNormal(i) == normal)
+	end
+	endpoint(1, a, first, 2, 12, -1)
+	root.x = root.x + 75
+	endpoint(2, b, second, 4, 18, 1)
+	assert(tool:GetPos(1) == root.x-12)
+	local cable, rope, slider = entity(), entity(), entity()
+	for _, name in ipairs({"Elastic", "Slider"}) do
+		constraint[name] = native
+		GH.AddConstraintRedirect(name)
+		returnValues = name == "Elastic" and table.pack(cable, rope) or table.pack(slider)
+		local left, right = objects[1], objects[2]
+		local primary, extra = constraint[name](left.Ent, right.Ent, left.Bone, right.Bone, left.Pos, right.Pos, 0)
+		assert(primary == returnValues[1] and extra == returnValues[2])
+		assert(received[1] == first and received[2] == second and received[3] == 2 and received[4] == 4)
+		assert(received[5] == 6 and received[6] == -2 and transfers == 6)
+	end
+end
+print("PASS  Wire Hydraulic endpoints, bone anchors, moving hull, Elastic and Slider results")

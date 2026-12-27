@@ -195,6 +195,7 @@ function GH.RemoveHullGhost(root, data, copy, original)
 end
 
 local function createCopy(prop, copy, pos, angles)
+	copy.DoNotDuplicate = true
 	copy:SetModel(prop:GetModel())
 	copy:SetRealPos(pos)
 	copy:SetAngles(angles)
@@ -278,6 +279,7 @@ local function build(root, data, contraption, normal, pending)
 		if IsValid(proxy) then proxy.Permanent = true end
 	end
 	for copy, prop in pairs(pending) do GH.ClientGhost(root, copy, prop) end
+	GH.SaveHullModifier(root, data)
 	return true
 end
 

@@ -1,10 +1,14 @@
 # Gravity Hull Designator
 
-This branch includes the core stability and Sandbox fixes, plus experimental Infinite Maps support. Infinite Maps stays **off by default** in [the loader](lua/autorun/gravityhull_init.lua).
+Use the same addon version on the server and clients. This branch includes the stability, Sandbox and Infinite Maps fixes, plus changes for duplicators, passenger seats and weather traces.
 
-Use matching addon versions on the server and clients. On repeat maps, clients wait for valid bounds and an initial cell snapshot. Traces can cross cell boundaries, vehicles move with their attached parts and the bundled map retains all its road rules.
+## Using the tool
 
-See the [regression suite](tests/README.md) and [Infinite Maps checklist](tests/README.md#infinite-maps) for test setup and limits. Live multiplayer testing and [performance measurements](tests/README.md#performance-sampling) are pending.
+Choose a floor and gravity setting, then left-click a physics prop. Right-click a panel to remove its hull. **Player gravity** affects players only. Set it to 0% for near-zero gravity, 100% for normal or 200% for double. NPCs and loose props keep their existing gravity. Cross-hull gunfire and adjustable inertia are unsupported.
+
+For a new Sandbox or Advanced Duplicator 2 copy, include the prop you originally designated and its constraints. The real prop stores the settings. Pasting rebuilds the hidden room after the constraints are ready. Undo the paste to remove it. Older saves without hull settings need a fresh designation. Automatic restoration requires a player with permission to use the tool.
+
+Infinite Maps stays **off by default** in [the loader](lua/autorun/gravityhull_init.lua). See the [regression suite](tests/README.md), [addon compatibility checks](tests/README.md#addon-compatibility) and [repeat-map checklist](tests/README.md#infinite-maps). Live testing is pending.
 
 ## Original credits
 

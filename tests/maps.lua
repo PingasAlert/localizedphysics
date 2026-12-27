@@ -19,10 +19,15 @@ if mode=="invalid" then vals[1]=0 end
 index=1
 net={Start=function(n) msgs[#msgs+1]=n current=n end,Receive=function(n,fn) nets[n]=fn end,Send=nop,SendToServer=nop,Broadcast=nop,WriteInt=nop,WriteString=nop,WriteBool=nop,WriteFloat=nop, ReadFloat=function() index=index+1 return vals[index-1] end}
 timer={Simple=function(_,fn) delay[#delay+1]=fn end}
-local lastTrace
+local lastTrace,roof
 local function raw(tr)
  lastTrace=tr
  local output=tr.output or {}
+ if roof then
+  output.Hit,output.Fraction=true,(tr.start.z-roof)/(tr.start.z-tr.endpos.z)
+  output.HitPos,output.StartPos=Vector(tr.start.x,0,roof),tr.start
+  return output
+ end
  output.Entity,output.HitPos,output.StartPos=chosen,Vector(tr.endpos.x),tr.start
  return output
 end
@@ -72,6 +77,32 @@ GravHull.SHIPCONTENTS={[p]={S=h,G=g}}
 chosen=p; assert(trace(55)==105)
 chosen=nil; assert(trace(55)==55)
 if mode~="disabled" then dofile("maprepeat/init.lua") end
+-- StormFox 2 caches the hull function during autorun. A rain sample can
+-- start beyond the boundary even while the viewer is still in cell zero.
+local rainHull=util.TraceHull
+local rain={start=Vector(14000,0,4090),endpos=Vector(14000,0,4090-262144^2),
+ mins=Vector(-3,-3,0),maxs=Vector(3,3,4),mask=78,filter=p,output={}}
+local function checkRain(active)
+ roof=512
+ local hit=rainHull(rain)
+ roof=nil
+ assert(hit==rain.output and hit.HitPos.x==14000 and hit.HitPos.z==512)
+ assert(math.abs(hit.Fraction-(4090-512)/262144^2)<1e-12)
+ assert(rain.start.x==14000 and rain.filter==p and lastTrace.mask==rain.mask)
+ if active then
+  assert(lastTrace.start.x==-13648 and not lastTrace.filter(p) and lastTrace.filter(g))
+ else
+  assert(lastTrace==rain)
+ end
+end
+checkRain(false)
+local afterShutdown=hull
+if mode=="active" and CLIENT then
+ -- A later addon may wrap the saved dispatcher. It must remain installed
+ -- and see just one conversion, even when the map shuts down.
+ afterShutdown=function(q) return rainHull(q) end
+ util.TraceHull=afterShutdown
+end
 ENT={}
 dofile("entities/info_maprepeat/init.lua")
 if mode~="plain" then
@@ -83,8 +114,12 @@ dofile("entities/func_maprepeat/init.lua")
 local br=setmetatable({SetTrigger=function(_, state) assert(state) end}, {__index=ENT})
 br:KeyValue("direction","x");br:KeyValue("in","13824");br:KeyValue("out","-13824")
 br:Initialize();br:StartTouch(p);br:Touch(p)
-assert(#delay==0 and not MapRepeat and util.TraceHull==hull)
+assert(#delay==0 and not MapRepeat)
 if mode~='disabled' then
+ if CLIENT or mode~='active' then
+  hooks.MR_TraceReady()
+  assert(util.TraceHull==afterShutdown)
+ end
  if SERVER then
   hooks.MR_CollectKeys(h,'cell1','0 0 0')
   hooks.MR_CollectKeys(h,'cell2','1 0 0')
@@ -106,6 +141,7 @@ if mode~='disabled' then
   end
  end
 end
+assert(not hooks.MR_TraceReady)
 if mode~='active' then
  assert(not MapRepeat and util.TraceHull==hull)
  assert(not hooks.SL_MRCollide and not hooks.SL_MRScene)
@@ -118,6 +154,8 @@ else
  local cell="1 0 0"
  if CLIENT then MapRepeat.SetRules(h,{{"0","0","0"},{"1","0","0"}}) end
  MapRepeat.SetCell(g,cell)
+ checkRain(true)
+ checkRain(true)
  local query={start=Vector(27650),endpos=Vector(27700),mask=41,collisiongroup=4,output={}}
  for _,run in ipairs({util.TraceLine,util.TraceHull,util.TraceEntity}) do
   query.filter,query.whitelist=nil,nil
@@ -164,11 +202,12 @@ chosen=p; assert(trace(55)==105)
 chosen=nil; assert(trace(55)==55)
 if MapRepeat then
  MapRepeat.Shutdown()
- assert(not MapRepeat and util.TraceHull==hull and util.TraceEntity==raw)
+ assert(not MapRepeat and util.TraceHull==afterShutdown and util.TraceEntity==raw)
  assert(not hooks.SL_MRCollide and not hooks.MR_CollisionRefresh and not hooks.SL_MRScene)
  assert(p.enabled and not other.enabled)
  GravHull.SetHullCollision(p,nil)
  assert(not p.enabled and not p.Cells and not p.CellStr)
  assert(util.TraceLine==core and trace(27750)==27750)
 end
+checkRain(false)
 print("Map gate + core trace + collision checks OK",arg[1],mode)

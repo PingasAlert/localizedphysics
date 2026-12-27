@@ -7,10 +7,11 @@ Run `python tests/run.py` from the repository root with Python 3.8 or newer and 
 The runner converts the GLua operators and comments used here in a temporary directory. It parses the addon files and runs the following scripts against simulated engine calls.
 
 - `maps.lua` runs on both realms with Infinite Maps disabled, with no repeat entity, with invalid bounds and with valid bounds. It checks trace composition and collision decisions.
-- `hulls.lua` covers placement, editing, rollback, transfers, collisions, seats, gravity, ragdolls and repeated removal. It also injects errors and counts the work performed by the server hooks.
+- `hulls.lua` covers placement, editing, transfers, collisions, parented seats, gravity, ragdolls, stock and queued pastes, rollback and removal. It also injects errors and counts the work performed by the server hooks.
+- `controls.lua` compares help with the player gravity slider and checks that a single shot still calls the original firing function once on each realm.
 - `sync.lua` simulates clients joining during play. It checks a 72-object snapshot, delayed visibility, index reuse, a full update and undo during delivery.
 - `spatial.lua` checks both realms for same-tick movement, trigger flags, angles, cursor aim, trace length and sphere queries.
-- `tools.lua` checks dispatch, denied actions, rotated anchors, failed constraints and preservation of arguments and return values.
+- `tools.lua` checks dispatch, denied actions, rotated anchors, Wire Hydraulic endpoints, failed constraints and preservation of arguments and return values.
 - `views.lua` checks camera and viewmodel poses, weapons, seats, spectating and cleanup after drawing failures.
 - `performance.lua` checks the optional sampling helper with simulated clocks.
 - `traces.lua` exercises repeated line, hull, entity and quick traces across seams, including corners, filters, reused output tables and moving hulls.
@@ -46,6 +47,27 @@ These in-game checks are pending. In a separate test copy, set `AllowMapRepeat` 
 17. **Cells** — Compare both clients' roads at ±20 along each horizontal axis. Inspect negative cells and count 26 unique neighbors per drawing pass. Start with custom player gravity and a prop with gravity disabled. Travel from `10 10 9` to `10 10 10` and back, then verify both original settings.
 
 The server sends up to 32 rows per client per tick. Longer rule lists use fragments of up to 16 rules. A trace examines at most 256 candidate cells to bound work on very long sweeps or unusually small maps. If it reaches that limit, its result covers only the tested portion.
+
+## Addon compatibility
+
+The automated suite uses stand-ins for engine calls and does not require third-party addons. These additional source checks ran separately under Lua with simulated engine calls. The GMod scripts came from a build marked `2026.04.29`. No live map or multiplayer session was running.
+
+| Integration | Version or source | Result and scope |
+| --- | --- | --- |
+| StormFox 2 | [2.74, revision 77398bf](https://github.com/Nak2/StormFox2/blob/77398bf6776d82c7c4006c8155836de8e154dea7/lua/stormfox2/lib/sh_downfall.lua#L223-L311) | The cached rain trace originally used world X = 14,000 in the native call. With the bundled map's bounds, the same outside sample now traces at −13,648 and returns X = 14,000 on both realms. This covers functions cached after Gravity Hull loads. |
+| [LVS](https://steamcommunity.com/sharedfiles/filedetails/?id=2912816023) or LFS | No installed framework build tested | Simulated nested pods, multiple occupants entering and leaving a hull, delayed seat switches, denied use and a selector that handles use itself. Framework behavior needs a live check. |
+| Wiremod | [160250458](https://steamcommunity.com/sharedfiles/filedetails/?id=160250458) manifest `3626194100487758988` and [3066780663](https://steamcommunity.com/sharedfiles/filedetails/?id=3066780663) manifest `2080352391881185898` | Both Hydraulic tools resolved two endpoints inside a moving hull through their outside proxies. The first two clicks preserved bones and anchors, created the fixed option's Elastic and Slider and registered undo. Controller placement remains untested. |
+| Sandbox and [Advanced Duplicator 2](https://steamcommunity.com/sharedfiles/filedetails/?id=773402917) | Stock Paste and AD2 1.1.0 revision 51, manifest `1668729081203769662` | Exercised the stock paste and AD2 queue routines with a two-prop exterior build. Each restored one hull after the weld. Removing the pasted originals left zero hidden copies. |
+
+### In-game checks for items 18 and 19
+
+Start on `gm_construct` with Gravity Hull alone. Repeat the relevant stock case with one integration and its required dependencies. Restart between combinations. Record the game branch and build, Gravity Hull commit, addon IDs and versions, map, realm, inside or outside position, expected and actual result and the first console error or “none”. Repeat with a second player.
+
+1. **Weather** — Run rain under open sky and a roof. Check from outside and inside a moving room. Repeat near ±13,824 on `gm_flatinfinite` with [map repetition enabled](#infinite-maps). Check again after cleanup.
+2. **Seats** — Compare a stock chair with a parented passenger pod. Move the chassis into and out of a room, switch seats and exit in both directions. Deny one entry. Each occupant should move once and recover their original gravity. Test with the framework's seat selector active.
+3. **Wiremod** — Compare a stock hydraulic with a fixed Wire Hydraulic. Select two props through the doorway, move the room between clicks, place and operate the controller and undo. Check for a displaced anchor, extra constraint or leftover controller.
+4. **Duplication** — Designate a welded room with a hinged door, a distinctive floor, 47 units of open floor height and 200% player gravity. Copy the real build. Rotate and paste away from the original, enter and check the floor and gravity. Expect one additional hull. Undo and compare copy counts with the baseline using [the sampler](#performance-sampling). Repeat in single-prop mode, with a cancelled paste and with the tool denied. Repeat with AD2 at a slow paste rate.
+5. **Gravity and firing** — Recreate the hull at 0%, 100% and 200%. Compare a player, NPC and loose prop. Only the player's gravity multiplier should change. Verify restoration on exit and undo. Compare ordinary single shots and damage attribution with stock Sandbox. This branch adds no cross-hull shooting or inertia controls.
 
 ## Performance sampling
 
